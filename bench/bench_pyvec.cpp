@@ -329,6 +329,15 @@ void edit_paged_notes(pyvec::PyVec<Note>& seq, int max_time) {
     return seq;
 }
 
+template<typename Seq>
+void flatten_edited(Seq& seq) {
+    if constexpr (requires { seq.try_flatten(); }) {
+        check(seq.try_flatten(), "edited indirect flatten precondition");
+    } else {
+        seq = Seq(seq);
+    }
+}
+
 template<typename T, typename MakeHandle>
 [[nodiscard]] std::vector<std::shared_ptr<T>> make_handles(
     const std::vector<T>& values, MakeHandle make_handle
@@ -407,7 +416,7 @@ void register_all_benchmarks() {
     const auto share_note    = [](const Note& v) { return std::make_shared<Note>(v); };
     const auto share_rec     = [](const Record& v) { return std::make_shared<Record>(v); };
 
-    // --- PR regression suite (24 PyVec cases) ---
+    // --- PR regression suite (26 PyVec cases) ---
     add("scan/flat/100000",
         [=](benchmark::State& s) { bench_scan(s, 100'000, make_flat<Note>, note_time); });
     add("scan/paged/100000",
@@ -416,6 +425,19 @@ void register_all_benchmarks() {
         [=](benchmark::State& s) { bench_scan(s, 100'000, make_indirect_shuffled, note_time); });
     add("scan/indirect-edited/100000", [=](benchmark::State& s) {
         bench_scan(s, 100'000, make_indirect_edited, note_time, edited_appends);
+    });
+    add("scan/indirect-edited-flattened/100000", [=](benchmark::State& s) {
+        bench_scan(
+            s,
+            100'000,
+            [](const auto& values) {
+                auto seq = make_indirect_edited(values);
+                flatten_edited(seq);
+                return seq;
+            },
+            note_time,
+            edited_appends
+        );
     });
     add("scan/indirect-external/50000", [=](benchmark::State& s) {
         const auto         handles = make_handles(make_notes(50'000), pin_note);
@@ -544,6 +566,15 @@ void register_all_benchmarks() {
         );
     });
 
+    add("flatten/indirect-edited/100000", [](benchmark::State& s) {
+        const auto values = make_notes(100'000);
+        bench_mutate(
+            s,
+            values.size() + edited_appends,
+            [&] { return make_indirect_edited(values); },
+            flatten_edited<pyvec::PyVec<Note>>
+        );
+    });
     add("mutate/erase-if-paged/100000", [](benchmark::State& s) {
         const auto values = make_notes(100'000);
         bench_mutate(

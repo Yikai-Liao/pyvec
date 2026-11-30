@@ -44,7 +44,7 @@ export interface CaseEntry {
   budget: BudgetTier;
 }
 
-/** Curated PR regression suite: 24 PyVec cases, with 4 std reference cases measured separately. */
+/** Curated PR regression suite: 26 PyVec cases, with 4 std reference cases measured separately. */
 export const PR_CASES: readonly CaseEntry[] = [
   {
     id: "scan/flat/100000",
@@ -71,6 +71,13 @@ export const PR_CASES: readonly CaseEntry[] = [
     id: "scan/indirect-edited/100000",
     group: "scan",
     label: "Scan (indirect, edited)",
+    detail: "100,000 Notes",
+    budget: "fast",
+  },
+  {
+    id: "scan/indirect-edited-flattened/100000",
+    group: "scan",
+    label: "Scan (indirect, edited, then flattened)",
     detail: "100,000 Notes",
     budget: "fast",
   },
@@ -177,6 +184,13 @@ export const PR_CASES: readonly CaseEntry[] = [
     group: "mutate",
     label: "erase_if (50% removed)",
     detail: "100,000 paged Notes",
+    budget: "slow",
+  },
+  {
+    id: "flatten/indirect-edited/100000",
+    group: "mutate",
+    label: "Flatten (indirect, edited)",
+    detail: "100,000 time-sorted Notes with edits",
     budget: "slow",
   },
   {

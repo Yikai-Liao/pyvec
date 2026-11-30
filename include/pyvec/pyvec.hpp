@@ -12,8 +12,9 @@
 ///   taken or written. Flat storage has no handles, so value-only edits
 ///   (insert, erase, reorder) keep it flat. Paged storage moves to indirect
 ///   slot storage (`IndirectOrder`) when slots are reordered or erased, or
-///   inserted before the end. Promotion is one-way; deep copies produce a fresh
-///   flat sequence.
+///   inserted before the end. Operations never demote storage on their own;
+///   `try_flatten()` returns to flat storage once no handle outside the
+///   sequence remains, and deep copies produce a fresh flat sequence.
 /// - **Handles vs. borrows.** Owning handles (`std::shared_ptr<T>`) returned by
 ///   `at_shared()`, `pop_shared()`, `handles()`, and `make_handle<T>()` remain
 ///   valid across reordering, erasure, and container destruction, and may be
@@ -202,6 +203,20 @@ public:
     [[nodiscard]] std::size_t size() const noexcept { return size_; }
     [[nodiscard]] bool        can_append() const noexcept { return !sealed_; }
 
+    template<typename Check>
+    [[nodiscard]] bool all_owners(Check& check) const {
+        for (const auto& page : pages_) {
+            if (!page) { continue; }
+            if (!check(page)) { return false; }
+            if constexpr (!is_inline) {
+                for (const auto& cell : *page) {
+                    if (cell && !check(cell)) { return false; }
+                }
+            }
+        }
+        return true;
+    }
+
     void reserve(std::size_t capacity) {
         pages_.reserve(capacity / page_size + ((capacity & (page_size - 1)) != 0));
     }
@@ -306,6 +321,14 @@ public:
         }
     }
 
+    [[nodiscard]] bool value_is_shared(std::size_t i) const noexcept {
+        if constexpr (is_inline) {
+            return pages_[i / page_size].use_count() > 1;
+        } else {
+            return slot(i).use_count() > 1;
+        }
+    }
+
     [[nodiscard]] Handle handle(std::size_t i) noexcept {
         if constexpr (is_inline) {
             auto& page  = pages_[i / page_size];
@@ -393,6 +416,42 @@ public:
     [[nodiscard]] const std::vector<Id>&    order() const noexcept { return order_; }
     [[nodiscard]] Pages&                    pages() noexcept { return pages_; }
     [[nodiscard]] std::vector<std::size_t>& page_counts() noexcept { return page_counts_; }
+
+    template<typename Check>
+    [[nodiscard]] bool all_owners(Check& check) const {
+        if (!pages_.all_owners(check)) { return false; }
+        for (const auto& owner : owners_) {
+            if (const auto* handle = std::get_if<Handle>(&owner); handle && !check(*handle)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    [[nodiscard]] bool has_distinct_values() const {
+        if (owners_.size() == free_count_) { return true; }
+        const auto shared_handle = [](const Owner& owner) -> const Handle* {
+            const auto* handle = std::get_if<Handle>(&owner);
+            return handle && handle->use_count() > 1 ? handle : nullptr;
+        };
+        const auto count = std::ranges::count_if(owners_, shared_handle);
+        if (count == 0) { return true; }
+        std::vector<const T*> owned;
+        owned.reserve(static_cast<std::size_t>(count));
+        for (const auto& owner : owners_) {
+            if (const auto* handle = shared_handle(owner)) { owned.push_back(handle->get()); }
+        }
+        std::ranges::sort(owned, std::less<>{});
+        if (std::ranges::adjacent_find(owned) != owned.end()) { return false; }
+        const auto unshared = [](const auto& owner) { return owner.use_count() == 1; };
+        if (pages_.all_owners(unshared)) { return true; }
+        return std::ranges::none_of(order_, [&](Id id) {
+            return !external(id) && pages_.value_is_shared(index(id))
+                   && std::ranges::binary_search(
+                       owned, std::addressof(pages_.value(index(id))), std::less<>{}
+                   );
+        });
+    }
 
     void reserve(std::size_t capacity) { order_.reserve(capacity); }
     void grow(std::size_t capacity) {
@@ -497,9 +556,11 @@ struct Slice {
 /// Contiguous-until-shared mutable sequence with stable owning handles.
 ///
 /// `PyVec<T>` stores values in a contiguous `std::vector<T>` until an operation
-/// requires stable owning handles (`at_shared()`, `handles()`, `slice_shared()`)
-/// or indirect slot manipulation (reordering, mid-sequence insertion, erasure,
-/// or shared-handle writes).
+/// takes owning handles (`at_shared()`, `handles()`, `slice_shared()`) or
+/// writes them (`set_shared()`, `insert_shared()`, `push_back_shared()`).
+/// Inserts, removals and reorders on flat storage edit the vector directly.
+/// `try_flatten()` returns to contiguous storage once no handle outside the
+/// sequence remains.
 ///
 /// ### Element requirements
 /// - `T` must be addressable (`bool` is rejected because `std::vector<bool>`
@@ -1095,6 +1156,77 @@ public:
 
     /// Returns `true` while the sequence uses contiguous `std::vector<T>` storage.
     [[nodiscard]] bool is_flat() const noexcept { return flat() != nullptr; }
+
+    /// Moves the values back into contiguous storage when nothing outside this
+    /// sequence can observe their addresses, and returns whether the sequence
+    /// is flat afterwards.
+    ///
+    /// Flattening requires that every page, cell and owning handle the sequence
+    /// holds is referenced only by this sequence (the current thread's pin-page
+    /// cache does not count) and that no two slots share one object. Otherwise
+    /// it returns `false` and leaves the storage unchanged, so callers may try
+    /// before any bulk operation. A `false` result may be conservative: handles
+    /// from `make_handle()` share a pin page with every handle allocated next to
+    /// them, and one live neighbour blocks the whole page.
+    ///
+    /// Slots that share one object are found through their shared control
+    /// block, so a handle passed to `set_shared()` and similar writes must be
+    /// owned by its own control block. A handle aliasing an object through an
+    /// unrelated owner already breaks lifetime guarantees and is not detected.
+    ///
+    /// Costs O(1) when already flat. Otherwise it scans the holders, groups
+    /// shared holders by control block, and checks slots with shared holders
+    /// for duplicate objects. It moves values with `std::move_if_noexcept`; if
+    /// a copy throws, the storage is unchanged.
+    [[nodiscard]] bool try_flatten() {
+        if (is_flat()) { return true; }
+        const auto all_owners = [this](auto check) {
+            if (const auto* pages = direct()) { return pages->all_owners(check); }
+            return indirect().all_owners(check);
+        };
+        const auto  is_shared    = [](const auto& owner) { return owner.use_count() > 1; };
+        std::size_t shared_count = 0;
+        static_cast<void>(all_owners([&](const auto& owner) {
+            shared_count += is_shared(owner);
+            return true;
+        }));
+        if (shared_count != 0) {
+            std::vector<std::weak_ptr<const void>> shared;
+            shared.reserve(shared_count);
+            static_cast<void>(all_owners([&](const auto& owner) {
+                if (is_shared(owner)) { shared.emplace_back(owner); }
+                return true;
+            }));
+            std::ranges::sort(shared, std::owner_less<>{});
+
+            std::weak_ptr<const void> current_pin_page;
+            if constexpr (Pages::is_inline) {
+                if (const auto* current = detail::PinPage<T>::current()) {
+                    current_pin_page = *current;
+                }
+            }
+            // The thread-local cache keeps one reference to the page it is
+            // still filling; that page's unused slots are never handed out
+            // again for values already stored here, so the reference is
+            // harmless.
+            for (auto first = shared.begin(); first != shared.end();) {
+                const auto& owner = *first;
+                auto        last  = first + 1;
+                while (last != shared.end() && !owner.owner_before(*last)) { ++last; }
+                const bool cached = !owner.owner_before(current_pin_page)
+                                    && !current_pin_page.owner_before(owner);
+                if (owner.use_count() != last - first + cached) { return false; }
+                first = last;
+            }
+            if (!direct() && !indirect().has_distinct_values()) { return false; }
+        }
+
+        Flat values;
+        values.reserve(size());
+        for (auto& value : *this) { values.push_back(std::move_if_noexcept(value)); }
+        storage_ = std::move(values);
+        return true;
+    }
 
     /// Returns a contiguous `std::span<T>` view while `is_flat()`, or
     /// `std::nullopt` once promoted to paged or indirect storage.

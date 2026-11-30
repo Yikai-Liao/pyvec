@@ -269,6 +269,7 @@ const STD_REFERENCE_ROWS = [
   ["scan", "paged", "scan/paged/100000", "scanNs"],
   ["scan", "indirect", "scan/indirect-shuffled/100000", "scanNs"],
   ["scan", "indirect, edited", "scan/indirect-edited/100000", "scanNs"],
+  ["scan", "indirect, edited, then flattened", "scan/indirect-edited-flattened/100000", "scanNs"],
   ["push_back", "flat", "alloc/push-back-flat/100000", "pushBackNs"],
   ["push_back", "paged", "alloc/push-back-paged/100000", "pushBackNs"],
   ["sort", "flat", "reorder/sort-flat-note/100000", "sortNs"],

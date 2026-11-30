@@ -58,9 +58,11 @@ test("parseCpuList accepts single CPUs and ranges while rejecting inverted or ma
 
 test("catalog presets resolve expected PR and baseline cases", () => {
   const prCases = resolvePrCases({ preset: "pr" });
-  assert.equal(PR_CASES.length, 24);
+  assert.equal(PR_CASES.length, 26);
   assert.equal(prCases.length, PR_CASES.length);
   assert.ok(prCases.includes("scan/indirect-edited/100000"));
+  assert.ok(prCases.includes("scan/indirect-edited-flattened/100000"));
+  assert.ok(prCases.includes("flatten/indirect-edited/100000"));
   assert.ok(prCases.includes("reorder/sort-flat-note/100000"));
   assert.ok(prCases.includes("reorder/sort-indirect-edited/100000"));
   assert.ok(prCases.includes("mutate/edit-paged/100000"));
@@ -175,6 +177,13 @@ test("comparison summary computes main and PR speeds against std references and 
   const pushBack = { ...rows[0], id: "alloc/push-back-flat/100000" };
   const oldRunSummary = summarizeComparison([...rows, pushBack], { scanNs: 16200 });
   assert.deepEqual(oldRunSummary.stdComparisons, summary.stdComparisons);
+
+  const flattened = { ...rows[0], id: "scan/indirect-edited-flattened/100000" };
+  const flattenRun = summarizeComparison([...rows, flattened], { scanNs: 16200 });
+  assert.deepEqual(flattenRun.stdComparisons[1], {
+    ...summary.stdComparisons[0],
+    storage: "indirect, edited, then flattened",
+  });
 
   assert.doesNotMatch(renderTimeChangesSvg(summary, "main"), /std::vector/);
   assert.match(renderMemoryChangesSvg(summary, "main"), /less memory/);
