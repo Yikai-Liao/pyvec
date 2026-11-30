@@ -68,44 +68,20 @@ struct PinPage {
         alignas(T) std::byte bytes[sizeof(T)];
     };
 
-    // Slots per page = 4 KiB of payload.
-    static constexpr std::size_t capacity = std::max<std::size_t>(1, 4096 / sizeof(T));
-    std::array<Slot, capacity>   slots;
+    std::array<Slot, 4096 / sizeof(T)> slots;
+    std::size_t                        used = 0;
 
-    struct Cursor {
-        Slot*                           cur  = nullptr;
-        Slot*                           end  = nullptr;
-        const std::shared_ptr<PinPage>* page = nullptr;
-    };
-
-    [[nodiscard]] static Cursor& cursor() noexcept {
-        static constinit thread_local Cursor value{};
-        return value;
-    }
-
-    [[nodiscard]] static bool& retired() noexcept {
-        static constinit thread_local bool value = false;
-        return value;
-    }
-
-    // Refills the active page once per `capacity` allocations, or returns false
-    // once this thread's cache has been destroyed during thread teardown.
-    [[nodiscard]] static bool refill() {
-        if (retired()) { return false; }
+    // Returns the active thread-local page pointer, or nullptr once this
+    // thread's cache has been destroyed during thread teardown.
+    [[nodiscard]] static std::shared_ptr<PinPage>* current() noexcept {
+        static constinit thread_local bool retired = false;
         struct Cache {
             std::shared_ptr<PinPage> page;
-            ~Cache() {
-                cursor()  = {};
-                retired() = true;
-            }
+            ~Cache() { retired = true; }
         };
+        if (retired) { return nullptr; }
         static thread_local Cache cache;
-        cache.page = std::make_shared_for_overwrite<PinPage>();
-        auto& cur  = cursor();
-        cur.cur    = cache.page->slots.data();
-        cur.end    = cur.cur + capacity;
-        cur.page   = &cache.page;
-        return true;
+        return &cache.page;
     }
 };
 
@@ -139,21 +115,22 @@ template<typename T, typename... Args>
         std::is_trivially_destructible_v<T> && sizeof(T) <= 64
         && !std::is_const_v<T> && !std::is_volatile_v<T>
     ) {
-        auto& cur = detail::PinPage<T>::cursor();
-        if (cur.cur == cur.end) [[unlikely]] {
-            if (!detail::PinPage<T>::refill()) {
-                // Destructors of earlier thread_local objects can call make_handle
-                // after PinPage's cache has already been torn down.
-                return std::make_shared<T>(std::forward<Args>(args)...);
-            }
+        auto* current = detail::PinPage<T>::current();
+        if (current == nullptr) {
+            // Destructors of earlier thread_local objects can call make_handle
+            // after PinPage's cache has already been torn down.
+            return std::make_shared<T>(std::forward<Args>(args)...);
         }
-        // Snapshot the page owner and reserve the slot before invoking T's
-        // constructor: T may re-entrantly call make_handle<T>, and a throwing
-        // constructor leaves an unused trivially destructible slot harmlessly skipped.
-        auto  page = *cur.page;
-        auto* slot = cur.cur++;
+        if (!*current || (*current)->used == (*current)->slots.size()) {
+            *current = std::make_shared_for_overwrite<detail::PinPage<T>>();
+        }
+        auto page = *current;
+        // Reserve the slot before invoking T's constructor: T may re-entrantly
+        // call make_handle<T>, and a throwing constructor leaves an unused
+        // trivially destructible slot harmlessly skipped.
+        auto& slot = page->slots[page->used++];
         auto* value
-            = std::construct_at(reinterpret_cast<T*>(slot->bytes), std::forward<Args>(args)...);
+            = std::construct_at(reinterpret_cast<T*>(slot.bytes), std::forward<Args>(args)...);
         return std::shared_ptr<T>(std::move(page), value);
     } else {
         return std::make_shared<T>(std::forward<Args>(args)...);
