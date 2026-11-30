@@ -156,8 +156,7 @@ public:
     }
 
     // Prepare every allocation and potentially throwing copy before moving any
-    // element. The caller can use prepared_handle once this step succeeds and
-    // must finish relocation before publishing those handles.
+    // element. Finish relocation before taking handles to the new objects.
     void prepare(std::span<T> values) {
         reserve(values.size());
         for (auto& value : values) {
@@ -186,13 +185,11 @@ public:
         }
     }
 
-    [[nodiscard]] Handle prepared_handle(std::size_t i) noexcept {
-        // A pending move may not have begun the object's lifetime yet. Its
-        // address is stable and the handle is not dereferenced until commit.
+    [[nodiscard]] Handle handle(std::size_t i) noexcept {
         if constexpr (inline_value) {
-            return Handle(pages_[i / page_size], address(i));
+            return Handle(pages_[i / page_size], std::addressof(value(i)));
         } else {
-            return Handle(slot(i), address(i));
+            return Handle(slot(i), slot(i)->value());
         }
     }
 
@@ -288,7 +285,7 @@ public:
 
     [[nodiscard]] Handle handle(Id id) noexcept {
         return external(id) ? (*std::get_if<Handle>(&owners_[index(id)])) :
-                              pages_.prepared_handle(index(id));
+                              pages_.handle(index(id));
     }
     [[nodiscard]] T& value(Id id) noexcept {
         return external(id) ? *(*std::get_if<Handle>(&owners_[index(id)])) :
@@ -341,8 +338,8 @@ private:
     [[nodiscard]] const Order& indirect() const noexcept { return *std::get_if<Order>(&storage_); }
 
     // Owns unpublished storage until allocations and possibly throwing copies
-    // finish. A second list can prepare against these handles before either
-    // list changes. Commit only relocates nothrow-movable values and owners.
+    // finish. Two lists can stage a change before either commits. Commit
+    // only relocates nothrow-movable values and owners.
     class Promotion {
         PyVec& list_;
         Pages  pages_;
@@ -361,13 +358,6 @@ private:
 
     public:
         explicit Promotion(PyVec& list) : list_(list) {}
-
-        [[nodiscard]] handle_type handle(std::size_t i) {
-            if (std::holds_alternative<Order>(list_.storage_)) {
-                return list_.indirect().handle(list_.indirect().order()[i]);
-            }
-            return pages().prepared_handle(i);
-        }
 
         [[nodiscard]] Order& order(std::size_t capacity, std::size_t owners = 0) {
             if (std::holds_alternative<Order>(list_.storage_)) {
@@ -479,7 +469,7 @@ private:
     };
 
     [[nodiscard]] handle_type existing_handle(std::size_t i) noexcept {
-        if (auto* pages = direct()) { return pages->prepared_handle(i); }
+        if (auto* pages = direct()) { return pages->handle(i); }
         return indirect().handle(indirect().order()[i]);
     }
 
@@ -594,7 +584,7 @@ private:
         auto&                    original  = staged.order();
         std::vector<handle_type> replacements;
         replacements.reserve(count);
-        for (std::size_t i = 0; i < count; ++i) { replacements.push_back(source(i)); }
+        if (other && count != 0) { other->prepare_sharing(); }
         // IDs and owner table entries are fully reserved before either commit.
         std::vector<Id> replaced;
         replaced.reserve(slice.count);
@@ -603,6 +593,9 @@ private:
         }
         if (other) { other->commit(); }
         destination.commit();
+        // The source objects now exist at their stable addresses. Read all
+        // handles before changing the order, including for self replacement.
+        for (std::size_t i = 0; i < count; ++i) { replacements.push_back(source(i)); }
         auto& state = indirect();
         auto& slots = state.order();
         if (slice.step == 1) {
@@ -711,9 +704,9 @@ public:
     [[nodiscard]] handle_type share(std::size_t i) {
         check_index(i);
         Promotion pending(*this);
-        auto      handle = pending.handle(i);
+        pending.prepare_sharing();
         pending.commit();
-        return handle;
+        return existing_handle(i);
     }
 
     void set_shared(std::size_t i, handle_type handle) {
@@ -761,8 +754,8 @@ public:
         check_index(i);
         Promotion pending(*this);
         static_cast<void>(pending.order(size()));
-        auto handle = pending.handle(i);
         pending.commit();
+        auto handle = existing_handle(i);
         erase_indirect(i);
         return handle;
     }
@@ -836,7 +829,7 @@ public:
         result.assign_slice(
             {0, 0, 1},
             slice.count,
-            [&](std::size_t i) { return source.handle(slice_index(slice, i)); },
+            [&](std::size_t i) { return existing_handle(slice_index(slice, i)); },
             target,
             &source
         );
@@ -846,14 +839,14 @@ public:
         Promotion destination(*this);
         if (&other == this) {
             assign_slice(
-                slice, size(), [&](std::size_t i) { return destination.handle(i); }, destination
+                slice, size(), [&](std::size_t i) { return existing_handle(i); }, destination
             );
         } else {
             Promotion source(other);
             assign_slice(
                 slice,
                 other.size(),
-                [&](std::size_t i) { return source.handle(i); },
+                [&](std::size_t i) { return other.existing_handle(i); },
                 destination,
                 &source
             );
