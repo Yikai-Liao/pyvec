@@ -42,7 +42,7 @@ export interface CaseEntry {
   budget: BudgetTier;
 }
 
-/** Curated PR regression suite: 16 pyvec cases + 2 std::vector<Note> baseline anchors. */
+/** Curated PR regression suite: 20 pyvec cases + 2 std::vector<Note> baseline anchors. */
 export const PR_CASES: readonly CaseEntry[] = [
   {
     id: "scan/flat/100000",
@@ -66,9 +66,30 @@ export const PR_CASES: readonly CaseEntry[] = [
     budget: "fast",
   },
   {
+    id: "scan/indirect-external/50000",
+    group: "scan",
+    label: "Indirect scan (external)",
+    detail: "50,000 pinned Notes",
+    budget: "fast",
+  },
+  {
+    id: "alloc/push-back-flat/100000",
+    group: "alloc",
+    label: "push_back (flat)",
+    detail: "100,000 Notes (reserved)",
+    budget: "fast",
+  },
+  {
+    id: "alloc/push-back-paged/100000",
+    group: "alloc",
+    label: "push_back (paged)",
+    detail: "100,000 Notes (4 KiB pages)",
+    budget: "medium",
+  },
+  {
     id: "alloc/make-pinned/100000",
     group: "alloc",
-    label: "make_pinned<Note>",
+    label: "make_handle<Note>",
     detail: "100,000 handles (4 KiB slab)",
     budget: "medium",
   },
@@ -97,6 +118,13 @@ export const PR_CASES: readonly CaseEntry[] = [
     id: "handles/slice-shared/100000",
     group: "handles",
     label: "slice_shared (step 1)",
+    detail: "50,000 of 100,000 Notes",
+    budget: "medium",
+  },
+  {
+    id: "handles/slice-shared-strided/100000",
+    group: "handles",
+    label: "slice_shared (step 2)",
     detail: "50,000 of 100,000 Notes",
     budget: "medium",
   },
@@ -131,7 +159,7 @@ export const PR_CASES: readonly CaseEntry[] = [
   {
     id: "mutate/churn-indirect/20000",
     group: "mutate",
-    label: "pop + push_back_shared",
+    label: "pop_shared + push_back_shared",
     detail: "4,000 ops on 20,000 Notes",
     budget: "medium",
   },
@@ -196,7 +224,7 @@ export const IMPLEMENTATIONS = {
     tone: "secondary",
   },
   "pyvec-pinned": {
-    label: "pyvec::make_pinned",
+    label: "pyvec::make_handle",
     detail: "4 KiB thread-local page",
     tone: "primary",
   },

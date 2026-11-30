@@ -140,9 +140,14 @@ void operator delete[](void* ptr, std::align_val_t, const std::nothrow_t&) noexc
 
 #endif
 
-namespace {
+namespace pyvec_compat {
+template<typename T>
+void make_handle(...) = delete;
+template<typename T>
+void make_pinned(...) = delete;
+}   // namespace pyvec_compat
 
-// Epoch-scoped heap counter; compiles to a no-op in the uninstrumented timing binary.
+namespace {
 class MemoryScope {
 public:
     explicit MemoryScope(benchmark::State& state, std::size_t elem_count) noexcept :
@@ -244,14 +249,47 @@ void check(bool condition, const char* message) {
 
 template<typename T>
 [[nodiscard]] pyvec::PyVec<T> make_flat(const std::vector<T>& values) {
-    return pyvec::PyVec<T>::adopt(std::vector<T>(values));
+    if constexpr (std::constructible_from<pyvec::PyVec<T>, std::vector<T>&&>) {
+        return pyvec::PyVec<T>(std::vector<T>(values));
+    } else {
+        return pyvec::PyVec<T>::adopt(std::vector<T>(values));
+    }
+}
+
+template<typename Seq>
+[[nodiscard]] auto get_shared_handle(Seq& seq, std::size_t i) {
+    if constexpr (requires { seq.at_shared(i); }) {
+        return seq.at_shared(i);
+    } else {
+        return seq.share(i);
+    }
+}
+
+template<typename Seq>
+[[nodiscard]] auto pop_shared_handle(Seq& seq, std::size_t i) {
+    if constexpr (requires { seq.pop_shared(i); }) {
+        return seq.pop_shared(i);
+    } else {
+        return seq.pop(i);
+    }
+}
+
+template<typename T, typename Arg>
+[[nodiscard]] std::shared_ptr<T> make_shared_handle(const Arg& arg) {
+    using namespace pyvec;
+    using namespace pyvec_compat;
+    if constexpr (requires { make_handle<T>(arg); }) {
+        return make_handle<T>(arg);
+    } else {
+        return make_pinned<T>(arg);
+    }
 }
 
 template<typename T>
 [[nodiscard]] pyvec::PyVec<T> make_paged(const std::vector<T>& values) {
     auto seq = make_flat(values);
     if (!seq.empty()) {
-        auto pin = seq.share(0);
+        auto pin = get_shared_handle(seq, 0);
         benchmark::DoNotOptimize(pin);
     }
     return seq;
@@ -338,18 +376,53 @@ void register_all_benchmarks() {
     const auto ptr_note_less = [](const auto& a, const auto& b) { return a->time < b->time; };
     const auto rec_less      = [](const Record& a, const Record& b) { return a.key() < b.key(); };
     const auto ptr_rec_less  = [](const auto& a, const auto& b) { return a->key() < b->key(); };
-    const auto pin_note      = [](const Note& v) { return pyvec::make_pinned<Note>(v); };
+    const auto pin_note      = [](const Note& v) { return make_shared_handle<Note>(v); };
     const auto share_note    = [](const Note& v) { return std::make_shared<Note>(v); };
     const auto share_rec     = [](const Record& v) { return std::make_shared<Record>(v); };
 
-    // --- PR regression suite (16 pyvec cases + 2 std::vector<Note> anchors) ---
+    // --- PR regression suite (20 pyvec cases + 2 std::vector<Note> anchors) ---
     add("scan/flat/100000",
         [=](benchmark::State& s) { bench_scan(s, 100'000, make_flat<Note>, note_time); });
     add("scan/paged/100000",
         [=](benchmark::State& s) { bench_scan(s, 100'000, make_paged<Note>, note_time); });
     add("scan/indirect-shuffled/100000",
         [=](benchmark::State& s) { bench_scan(s, 100'000, make_indirect_shuffled, note_time); });
+    add("scan/indirect-external/50000", [=](benchmark::State& s) {
+        const auto         handles = make_handles(make_notes(50'000), pin_note);
+        MemoryScope        mem(s, handles.size());
+        pyvec::PyVec<Note> seq;
+        seq.extend_shared(handles);
+        mem.publish();
+        check(seq.size() == handles.size(), "scan external precondition");
+        for (auto _ : s) {
+            std::uint64_t sum = 0;
+            for (const auto& elem : seq) { sum += note_time(elem); }
+            benchmark::DoNotOptimize(sum);
+        }
+        s.SetItemsProcessed(s.iterations() * static_cast<std::int64_t>(handles.size()));
+    });
 
+    add("alloc/push-back-flat/100000", [](benchmark::State& s) {
+        const auto values = make_notes(100'000);
+        bench_construct(s, values.size(), [&] {
+            pyvec::PyVec<Note> seq;
+            seq.reserve(values.size());
+            for (const auto& v : values) { seq.push_back(v); }
+            return seq;
+        });
+    });
+    add("alloc/push-back-paged/100000", [](benchmark::State& s) {
+        const auto values = make_notes(100'000);
+        bench_construct(s, values.size(), [&] {
+            pyvec::PyVec<Note> seq;
+            seq.push_back(values[0]);
+            auto pin = get_shared_handle(seq, 0);
+            benchmark::DoNotOptimize(pin);
+            seq.reserve(values.size());
+            for (std::size_t i = 1; i < values.size(); ++i) { seq.push_back(values[i]); }
+            return seq;
+        });
+    });
     add("alloc/make-pinned/100000", [=](benchmark::State& s) {
         const auto values = make_notes(100'000);
         bench_construct(s, values.size(), [&] { return make_handles(values, pin_note); });
@@ -361,7 +434,7 @@ void register_all_benchmarks() {
             values.size(),
             [&] { return make_flat(values); },
             [](auto& seq) {
-                auto h = seq.share(0);
+                auto h = get_shared_handle(seq, 0);
                 benchmark::DoNotOptimize(h);
             }
         );
@@ -373,7 +446,7 @@ void register_all_benchmarks() {
             values.size(),
             [&] { return make_flat(values); },
             [](auto& seq) {
-                auto h = seq.share(0);
+                auto h = get_shared_handle(seq, 0);
                 benchmark::DoNotOptimize(h);
             }
         );
@@ -392,6 +465,10 @@ void register_all_benchmarks() {
         bench_construct(s, 50'000, [&] {
             return seq.slice_shared(pyvec::Slice{10'000, 50'000, 1});
         });
+    });
+    add("handles/slice-shared-strided/100000", [](benchmark::State& s) {
+        auto seq = make_paged(make_notes(100'000));
+        bench_construct(s, 50'000, [&] { return seq.slice_shared(pyvec::Slice{0, 50'000, 2}); });
     });
     add("handles/replace-slice/50000", [=](benchmark::State& s) {
         const auto base         = make_notes(50'000);
@@ -447,7 +524,7 @@ void register_all_benchmarks() {
             [&](auto& seq) {
                 std::uint64_t sum = 0;
                 for (std::size_t i = 0; i < 4'000; ++i) {
-                    auto popped = seq.pop(seq.size() - 1);
+                    auto popped = pop_shared_handle(seq, seq.size() - 1);
                     sum += static_cast<std::uint64_t>(popped->time);
                     seq.push_back_shared(handles[i]);
                 }
@@ -536,7 +613,7 @@ void register_all_benchmarks() {
         bench_construct(s, values.size(), [&] {
             pyvec::PyVec<Note> seq;
             seq.push_back(values[0]);
-            auto pin = seq.share(0);
+            auto pin = get_shared_handle(seq, 0);
             benchmark::DoNotOptimize(pin);
             seq.reserve(values.size());
             for (std::size_t i = 1; i < values.size(); ++i) { seq.push_back(values[i]); }
