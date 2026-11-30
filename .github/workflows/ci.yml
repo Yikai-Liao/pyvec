@@ -23,7 +23,7 @@ jobs:
           persist-credentials: false
       - run: cmake -S . -B build/ci -DCMAKE_BUILD_TYPE=Release -DPYVEC_BUILD_TESTS=ON
       - run: cmake --build build/ci --config Release --parallel 2
-      - run: ctest --test-dir build/ci -C Release --output-on-failure
+      - run: ctest --test-dir build/ci -C Release --output-on-failure --no-tests=error
       - name: Exercise CMake integration
         shell: bash
         run: |
@@ -33,7 +33,7 @@ jobs:
             local build_dir="build/consumer-$mode"
             cmake -S tests/consumer -B "$build_dir" -DCMAKE_BUILD_TYPE=Release "$@"
             cmake --build "$build_dir" --config Release
-            ctest --test-dir "$build_dir" -C Release --output-on-failure
+            ctest --test-dir "$build_dir" -C Release --output-on-failure --no-tests=error
           }
           cmake --install build/ci --config Release --prefix "$PWD/build/prefix"
           run_consumer subdirectory -DPYVEC_SOURCE_DIR="$PWD"
@@ -50,7 +50,7 @@ jobs:
           persist-credentials: false
       - run: cmake --preset asan-ubsan
       - run: cmake --build --preset asan-ubsan --parallel 2
-      - run: ctest --preset asan-ubsan
+      - run: ctest --preset asan-ubsan --no-tests=error
 
   lint:
     runs-on: ubuntu-latest
@@ -65,9 +65,7 @@ jobs:
       - run: prek run --all-files --show-diff-on-failure
       - name: Configure lint sources
         run: cmake --preset dev -DPYVEC_BUILD_BENCHMARKS=ON
-      - name: Report clang-tidy findings in the legacy implementation
-        continue-on-error: true
-        run: clice lint
+      - run: clice lint
 
   package:
     runs-on: ubuntu-latest
@@ -90,7 +88,7 @@ jobs:
           tar -xzf "${package[0]}" -C build/relocated --strip-components=1
           cmake -S tests/consumer -B build/consumer-archive -G Ninja -DCMAKE_PREFIX_PATH="$PWD/build/relocated"
           cmake --build build/consumer-archive
-          ctest --test-dir build/consumer-archive --output-on-failure
+          ctest --test-dir build/consumer-archive --output-on-failure --no-tests=error
       - uses: actions/upload-artifact@v7
         with:
           name: pyvec-package

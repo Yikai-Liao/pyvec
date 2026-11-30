@@ -28,6 +28,7 @@ namespace pycontainer {
  * @details A slice specifies how to slice a sequence with start, stop and step parameters.
  *          Any parameter can be None (std::nullopt in C++)
  */
+// NOLINTNEXTLINE(readability-identifier-naming)
 struct slice {
     std::optional<ptrdiff_t> start, stop, step;
 
@@ -81,6 +82,7 @@ using is_random_access_iterator_t = std::enable_if_t<
  *          good memory locality.
  */
 template<typename T>
+// NOLINTNEXTLINE(readability-identifier-naming)
 class pyvec {
 public:
     using value_type      = T;
@@ -109,6 +111,7 @@ private:
     vec<T>*             _last_chunk  = nullptr;
 
 
+    // NOLINTNEXTLINE(readability-identifier-naming)
     struct slice_native {
         size_t    start, num_steps;
         ptrdiff_t step;
@@ -127,18 +130,21 @@ public:
      * @details Provides STL-compatible random access iterator interface
      *          for traversing elements in the container
      */
+    // NOLINTNEXTLINE(readability-identifier-naming)
     class iterator;
     /**
      * @brief Const random access iterator for pyvec
      * @details Provides STL-compatible const random access iterator interface
      *          for read-only access to elements
      */
+    // NOLINTNEXTLINE(readability-identifier-naming)
     class const_iterator;
     /**
      * @brief Shared ownership iterator for pyvec
      * @details Special iterator that provides shared ownership semantics
      *          when traversing elements
      */
+    // NOLINTNEXTLINE(readability-identifier-naming)
     class shared_iterator;
     using pointer_iterator         = typename std::vector<pointer>::iterator;
     using reverse_iterator         = std::reverse_iterator<iterator>;
@@ -166,7 +172,9 @@ public:
      * @return Number of occurrences of the value
      * @complexity O(n) where n is container size
      */
+    // NOLINTNEXTLINE(modernize-use-nodiscard)
     size_type count(const T& value) const;
+    // NOLINTNEXTLINE(modernize-use-nodiscard)
     size_type count(const shared<T>& value) const;
 
     /**
@@ -317,12 +325,14 @@ public:
      * @throws std::invalid_argument if value is not found
      * @complexity O(n) where n is search range size
      */
+    // NOLINTNEXTLINE(modernize-use-nodiscard)
     size_t index(
         const T&                       value,
         std::optional<difference_type> start = std::nullopt,
         std::optional<difference_type> stop  = std::nullopt
     ) const;
 
+    // NOLINTNEXTLINE(modernize-use-nodiscard)
     size_t index(
         const shared<T>&               value,
         std::optional<difference_type> start = std::nullopt,
@@ -350,7 +360,9 @@ public:
 
     void delitem(const slice& t_slice);
 
+    // NOLINTNEXTLINE(modernize-use-nodiscard)
     bool contains(const T& value) const;
+    // NOLINTNEXTLINE(modernize-use-nodiscard)
     bool contains(const shared<T>& value) const;
 
     /*
@@ -397,16 +409,19 @@ public:
      *  Vector-Like Element Access
      */
 
-    reference       at(size_type pos);
+    reference at(size_type pos);
+    // NOLINTNEXTLINE(modernize-use-nodiscard)
     const_reference at(size_type pos) const;
 
     reference       operator[](size_type pos);
     const_reference operator[](size_type pos) const;
 
-    reference       front();
+    reference front();
+    // NOLINTNEXTLINE(modernize-use-nodiscard)
     const_reference front() const;
 
-    reference       back();
+    reference back();
+    // NOLINTNEXTLINE(modernize-use-nodiscard)
     const_reference back() const;
 
     // data() is removed since pyvec is not contiguous
@@ -527,11 +542,13 @@ private:
 
     shared<T> share(size_type index);
 
+    // NOLINTNEXTLINE(modernize-use-nodiscard)
     slice_native build_slice(const slice& t_slice) const;
 };
 
 // Iterator Definition
 template<typename T>
+// NOLINTNEXTLINE(readability-identifier-naming)
 class pyvec<T>::iterator {
     friend class pyvec;
     friend class const_iterator;
@@ -608,6 +625,7 @@ public:
 };
 
 template<typename T>
+// NOLINTNEXTLINE(readability-identifier-naming)
 class pyvec<T>::const_iterator {
     friend class pyvec;
     const const_pointer* _ptr;
@@ -699,6 +717,7 @@ public:
 };
 
 template<typename T>
+// NOLINTNEXTLINE(readability-identifier-naming)
 class pyvec<T>::shared_iterator {
     friend class pyvec;
     pointer*            _ptr;

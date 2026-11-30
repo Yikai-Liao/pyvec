@@ -11,6 +11,7 @@
 using namespace ankerl;
 using namespace pycontainer;
 
+// NOLINTNEXTLINE(bugprone-exception-escape)
 int main() {
     const size_t num = 10000;
 
