@@ -1,7 +1,7 @@
 //
 // Created by lyk on 24-3-9.
 //
-#include "pyvec.hpp"
+#include <pyvec/pyvec.hpp>
 #include <list>
 #include <catch2/catch_test_macros.hpp>
 #include <iostream>
@@ -86,8 +86,8 @@ TEST_CASE("pyvec basic editing", "[pyvec]") {
             iter = v.insert(v.begin() + 7, tmp.begin(), tmp.end());
             REQUIRE(*iter == 15);
             REQUIRE(
-                v.collect() ==
-                std::vector<int>{1, 2, 6, 7, 8, 9, 12, 15, 16, 17, 13, 14, 10, 11, 8, 8, 3, 4, 5}
+                v.collect()
+                == std::vector<int>{1, 2, 6, 7, 8, 9, 12, 15, 16, 17, 13, 14, 10, 11, 8, 8, 3, 4, 5}
             );
         }
     }

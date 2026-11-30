@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  cmake-consumers:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: cmake -S . -B build/ci -DCMAKE_BUILD_TYPE=Release -DPYVEC_BUILD_TESTS=ON
+      - run: cmake --build build/ci --config Release --parallel 2
+      - run: ctest --test-dir build/ci -C Release --output-on-failure --no-tests=error
+      - name: Exercise CMake integration
+        shell: bash
+        run: |
+          run_consumer() {
+            local mode=$1
+            shift
+            local build_dir="build/consumer-$mode"
+            cmake -S tests/consumer -B "$build_dir" -DCMAKE_BUILD_TYPE=Release "$@"
+            cmake --build "$build_dir" --config Release
+            ctest --test-dir "$build_dir" -C Release --output-on-failure --no-tests=error
+          }
+          cmake --install build/ci --config Release --prefix "$PWD/build/prefix"
+          run_consumer subdirectory -DPYVEC_SOURCE_DIR="$PWD"
+          run_consumer fetchcontent -DPYVEC_SOURCE_DIR="$PWD" -DPYVEC_USE_FETCHCONTENT=ON
+          run_consumer installed -DCMAKE_PREFIX_PATH="$PWD/build/prefix"
+
+  sanitizers:
+    runs-on: ubuntu-latest
+    env:
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: cmake --preset asan-ubsan
+      - run: cmake --build --preset asan-ubsan --parallel 2
+      - run: ctest --preset asan-ubsan --no-tests=error
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install clice
+        run: .github/scripts/install_clice.sh "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Install prek
+        run: pipx install prek==0.5.11
+      - run: prek run --all-files --show-diff-on-failure
+      - name: Configure lint sources
+        run: cmake --preset dev -DPYVEC_BUILD_BENCHMARKS=ON
+      - run: clice lint
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.10'
+      - name: Install minimum supported CMake
+        run: python -m pip install cmake==3.21.4
+      - name: Package and test a relocated installation
+        run: |
+          cmake --preset release
+          cmake --build --preset release
+          cpack --config build/release/CPackConfig.cmake -B build/release
+          package=(build/release/pyvec-*.tar.gz)
+          mkdir build/relocated
+          tar -xzf "${package[0]}" -C build/relocated --strip-components=1
+          cmake -S tests/consumer -B build/consumer-archive -G Ninja -DCMAKE_PREFIX_PATH="$PWD/build/relocated"
+          cmake --build build/consumer-archive
+          ctest --test-dir build/consumer-archive --output-on-failure --no-tests=error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pyvec-package
+          path: build/release/pyvec-*.tar.gz
+          if-no-files-found: error

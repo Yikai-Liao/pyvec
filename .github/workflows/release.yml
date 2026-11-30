@@ -1,0 +1,33 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: pyvec-package
+      - name: Publish the tested archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          archive="pyvec-${GITHUB_REF_NAME#v}.tar.gz"
+          if [[ ! -f "$archive" ]]; then
+            echo "Tag $GITHUB_REF_NAME does not match the packaged CMake version." >&2
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" "$archive" --verify-tag --generate-notes
