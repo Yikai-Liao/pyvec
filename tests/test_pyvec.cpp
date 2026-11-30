@@ -110,20 +110,38 @@ TEST_CASE("shared span edits retain handles into flat elements") {
         std::shared_ptr<Node> child;
     };
 
-    auto        child = std::make_shared<Node>(Node{7, {}});
-    PyVec<Node> appended;
-    appended.push_back(Node{1, child});
-    std::span<const PyVec<Node>::handle_type> append_handles(&appended[0].child, 1);
-    appended.extend_shared(append_handles);
-    REQUIRE(appended.share(1) == child);
-    REQUIRE(appended[0].value == 1);
+    std::weak_ptr<Node> append_owner;
+    PyVec<Node>         appended;
+    {
+        auto child   = std::make_shared<Node>(Node{7, {}});
+        append_owner = child;
+        appended.push_back(Node{1, child});
+        std::span<const PyVec<Node>::handle_type> handles(&appended[0].child, 1);
+        appended.extend_shared(handles);
+    }
+    appended.erase(0);
+    auto appended_child = append_owner.lock();
+    REQUIRE(appended_child);
+    auto appended_handle = appended.share(0);
+    REQUIRE(appended_handle == appended_child);
+    REQUIRE_FALSE(appended_handle.owner_before(appended_child));
+    REQUIRE_FALSE(appended_child.owner_before(appended_handle));
 
-    PyVec<Node> replaced;
-    replaced.push_back(Node{2, child});
-    std::span<const PyVec<Node>::handle_type> replace_handles(&replaced[0].child, 1);
-    replaced.replace_slice_shared({0, 1, 1}, replace_handles);
-    REQUIRE(replaced.size() == 1);
-    REQUIRE(replaced.share(0) == child);
+    std::weak_ptr<Node> replace_owner;
+    PyVec<Node>         replaced;
+    {
+        auto child    = std::make_shared<Node>(Node{11, {}});
+        replace_owner = child;
+        replaced.push_back(Node{2, child});
+        std::span<const PyVec<Node>::handle_type> handles(&replaced[0].child, 1);
+        replaced.replace_slice_shared({0, 1, 1}, handles);
+    }
+    auto replaced_child = replace_owner.lock();
+    REQUIRE(replaced_child);
+    auto replacement = replaced.share(0);
+    REQUIRE(replacement == replaced_child);
+    REQUIRE_FALSE(replacement.owner_before(replaced_child));
+    REQUIRE_FALSE(replaced_child.owner_before(replacement));
 }
 
 TEST_CASE("self insertion and cross-list handles release their owners") {
