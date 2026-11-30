@@ -293,6 +293,19 @@ TEST_CASE("flat sort stays flat and preserves equal-key order") {
     );
 }
 
+TEST_CASE("flat reverse and permute stay flat") {
+    PyVec<int> values{1, 2, 3, 4};
+
+    values.reverse();
+    REQUIRE(values.is_flat());
+    REQUIRE(std::vector<int>(values.begin(), values.end()) == std::vector<int>{4, 3, 2, 1});
+
+    const std::vector<std::size_t> order{2, 0, 3, 1};
+    values.permute(order);
+    REQUIRE(values.is_flat());
+    REQUIRE(std::vector<int>(values.begin(), values.end()) == std::vector<int>{2, 4, 1, 3});
+}
+
 TEST_CASE("throwing flat sort leaves values and storage unchanged") {
     PyVec<int> values{3, 1, 2};
     const auto before = std::vector<int>(values.begin(), values.end());

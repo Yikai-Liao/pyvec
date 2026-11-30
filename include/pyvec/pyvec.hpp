@@ -751,6 +751,10 @@ private:
 
     void apply_order(std::span<const std::size_t> indices) {
         if (empty()) { return; }
+        if (auto* values = flat()) {
+            gather_flat(*values, [indices](std::size_t k) { return indices[k]; });
+            return;
+        }
         Promotion       pending(*this);
         const auto&     order = pending.order(size()).order();
         std::vector<Id> next;
@@ -758,6 +762,18 @@ private:
         for (auto index : indices) { next.push_back(order[index]); }
         pending.commit();
         indirect().order().swap(next);
+    }
+
+    // Replaces flat values with `values[index_at(k)]` for each k. Moves only when
+    // moving cannot throw, so a throwing copy leaves `values` unchanged.
+    template<typename IndexAt>
+    static void gather_flat(Flat& values, IndexAt index_at) {
+        Flat next;
+        next.reserve(values.size());
+        for (std::size_t k = 0; k < values.size(); ++k) {
+            next.push_back(std::move_if_noexcept(values[index_at(k)]));
+        }
+        values.swap(next);
     }
 
     void erase_indirect(std::size_t i) noexcept {
@@ -1703,10 +1719,7 @@ public:
                 std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
                     return std::invoke(comp, (*values)[a], (*values)[b]);
                 });
-                Flat sorted;
-                sorted.reserve(count);
-                for (const auto index : order) { sorted.emplace_back(std::move((*values)[index])); }
-                values->swap(sorted);
+                gather_flat(*values, [&](std::size_t k) { return order[k]; });
             }
             return;
         }
@@ -1770,8 +1783,8 @@ public:
     /// Reorders slots using gather semantics: new position `k` receives old
     /// slot `indices[k]` (matches `numpy.argsort` / Python `sort(key=...)`).
     ///
-    /// Existing handles remain bound to the same objects. No-op on an empty
-    /// sequence.
+    /// Existing handles remain bound to the same objects; flat storage has no
+    /// handles and reorders its values in place. No-op on an empty sequence.
     ///
     /// @throws std::invalid_argument if `indices.size() != size()` or `indices`
     ///         is not a permutation of `[0, size())`.
@@ -1790,11 +1803,16 @@ public:
     }
 
     /// Reverses the slot order in place without moving values or invalidating
-    /// handles.
+    /// handles; flat storage has no handles and reverses its values.
     ///
     /// Sequences with fewer than two elements return without promoting storage.
     void reverse() {
         if (size() < 2) { return; }
+        if (auto* values = flat()) {
+            const auto last = values->size() - 1;
+            gather_flat(*values, [last](std::size_t k) { return last - k; });
+            return;
+        }
         Promotion pending(*this);
         static_cast<void>(pending.order(size()));
         pending.commit();
