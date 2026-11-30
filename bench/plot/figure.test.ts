@@ -17,11 +17,50 @@ test("standalone figures keep readable colours without CSS variable support", ()
   const { document } = parseHTML(svg);
   const panel = document.querySelector("g[aria-label='rect']")!;
   const text = document.querySelector("g[aria-label='text']")!;
+  const css = [...document.querySelectorAll("style")].map((el) => el.textContent ?? "").join("\n");
   assert.equal(panel.getAttribute("fill"), theme.palette.light.panel);
   assert.equal(panel.getAttribute("stroke"), theme.palette.light.border);
   assert.equal(text.getAttribute("fill"), theme.palette.light.ink);
+  assert.ok(panel.classList.contains("figure-fill-panel"));
+  assert.ok(panel.classList.contains("figure-stroke-border"));
+  assert.ok(text.classList.contains("figure-fill-ink"));
   assert.doesNotMatch(svg, /(?:fill|stroke)="var\(/);
-  assert.match(svg, /prefers-color-scheme: dark/);
+
+  const mediaDark = /@media \(prefers-color-scheme: dark\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/.exec(
+    css,
+  )?.[1];
+  assert.ok(mediaDark, "Missing prefers-color-scheme: dark block");
+  assert.match(
+    mediaDark,
+    new RegExp(`\\.figure-fill-panel\\s*\\{\\s*fill:\\s*${theme.palette.dark.panel};`),
+  );
+  assert.match(
+    mediaDark,
+    new RegExp(`\\.figure-stroke-border\\s*\\{\\s*stroke:\\s*${theme.palette.dark.border};`),
+  );
+  assert.match(
+    mediaDark,
+    new RegExp(`\\.figure-fill-ink\\s*\\{\\s*fill:\\s*${theme.palette.dark.ink};`),
+  );
+
+  assert.match(
+    css,
+    new RegExp(
+      `html\\.dark \\.benchmark-figure \\.figure-fill-panel\\s*\\{\\s*fill:\\s*${theme.palette.dark.panel};`,
+    ),
+  );
+  assert.match(
+    css,
+    new RegExp(
+      `html\\.dark \\.benchmark-figure \\.figure-stroke-border\\s*\\{\\s*stroke:\\s*${theme.palette.dark.border};`,
+    ),
+  );
+  assert.match(
+    css,
+    new RegExp(
+      `html\\.dark \\.benchmark-figure \\.figure-fill-ink\\s*\\{\\s*fill:\\s*${theme.palette.dark.ink};`,
+    ),
+  );
 });
 
 function rowChart(value = 2): RowChart {
