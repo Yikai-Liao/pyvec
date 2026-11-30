@@ -7,7 +7,6 @@ target_include_directories(pyvec INTERFACE "$<INSTALL_INTERFACE:${CMAKE_INSTALL_
 install(TARGETS pyvec EXPORT pyvecTargets)
 install(DIRECTORY include/ DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
 install(FILES LICENSE DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/pyvec")
-install(DIRECTORY LICENSES/ DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/pyvec/LICENSES")
 install(EXPORT pyvecTargets NAMESPACE pyvec:: DESTINATION "${pyvec_config_dir}")
 
 configure_package_config_file(

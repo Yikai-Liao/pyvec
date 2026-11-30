@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-labelledby="title">
+  <title id="title">pyvec</title>
+  <!-- Contiguous sequence slots linked to two fixed-size pages: slots reorder across page boundaries and alias a shared pinned cell without moving values. -->
+  <rect x="8" y="76" width="52" height="34" rx="9" fill="none" stroke="#94A3B8" stroke-opacity="0.52" stroke-width="2.4"/>
+  <rect x="68" y="76" width="52" height="34" rx="9" fill="none" stroke="#94A3B8" stroke-opacity="0.52" stroke-width="2.4"/>
+  <path d="M22 34 L22 86" fill="none" stroke="#2DD4BF" stroke-width="3.6" stroke-linecap="round"/>
+  <path d="M78 34 C78 58 46 58 46 86" fill="none" stroke="#5CA4F8" stroke-width="3.6" stroke-linecap="round"/>
+  <path d="M50 34 C50 58 78.5 58 78.5 86" fill="none" stroke="#F2869A" stroke-width="3.6" stroke-linecap="round"/>
+  <path d="M106 34 C106 58 85.5 58 85.5 86" fill="none" stroke="#F2869A" stroke-width="3.6" stroke-linecap="round"/>
+  <rect x="12" y="18" width="20" height="20" rx="5.5" fill="#2DD4BF"/>
+  <rect x="40" y="18" width="20" height="20" rx="5.5" fill="#F2869A"/>
+  <rect x="68" y="18" width="20" height="20" rx="5.5" fill="#5CA4F8"/>
+  <rect x="96" y="18" width="20" height="20" rx="5.5" fill="#F2869A"/>
+  <rect x="13" y="84" width="18" height="18" rx="5" fill="#2DD4BF"/>
+  <rect x="37" y="84" width="18" height="18" rx="5" fill="#5CA4F8"/>
+  <rect x="73" y="84" width="18" height="18" rx="5" fill="#F2869A"/>
+  <rect x="97" y="84" width="18" height="18" rx="5" fill="none" stroke="#94A3B8" stroke-opacity="0.45" stroke-width="2" stroke-dasharray="3.5 3"/>
+  <circle cx="22" cy="93" r="3" fill="#FFFFFF" fill-opacity="0.92"/>
+  <circle cx="46" cy="93" r="3" fill="#FFFFFF" fill-opacity="0.92"/>
+  <circle cx="82" cy="93" r="3" fill="#FFFFFF" fill-opacity="0.92"/>
+</svg>
