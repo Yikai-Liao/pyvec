@@ -14,6 +14,10 @@
  *          - Thread-safe shared ownership semantics
  */
 
+#include <array>
+#include <cstddef>
+#include <type_traits>
+#include <utility>
 #include <vector>
 #include <memory>
 #include <stdexcept>
@@ -2019,5 +2023,63 @@ std::vector<T> pyvec<T>::collect() const {
     return std::vector<T>{cbegin(), cend()};
 }
 }   // namespace pycontainer
+
+namespace pyvec {
+namespace detail {
+
+template<typename T>
+struct PinPage {
+    struct Slot {
+        alignas(T) std::byte bytes[sizeof(T)];
+    };
+
+    std::array<Slot, 4096 / sizeof(T)> slots;
+    std::size_t                        used = 0;
+
+    [[nodiscard]] static std::shared_ptr<PinPage>* current() noexcept {
+        static constinit thread_local bool retired = false;
+        struct Cache {
+            std::shared_ptr<PinPage> page;
+            ~Cache() { retired = true; }
+        };
+        if (retired) { return nullptr; }
+        static thread_local Cache cache;
+        return &cache.page;
+    }
+};
+
+}   // namespace detail
+
+// Construct a stable, mutable object with shared ownership. Small, trivially
+// destructible objects share the allocation for a thread-local page. Handles
+// may outlive their creating thread and release the page on another thread.
+// Other objects are allocated and destroyed individually, as with make_shared.
+// Allocation and constructor exceptions propagate to the caller.
+template<typename T, typename... Args>
+[[nodiscard]] std::shared_ptr<T> make_pinned(Args&&... args) {
+    if constexpr (
+        std::is_trivially_destructible_v<T> && sizeof(T) <= 64
+        && !std::is_const_v<T> && !std::is_volatile_v<T>
+    ) {
+        auto* current = detail::PinPage<T>::current();
+        if (current == nullptr) {
+            // A destructor of an earlier thread-local object may call us at thread exit.
+            return std::make_shared<T>(std::forward<Args>(args)...);
+        }
+        if (!*current || (*current)->used == (*current)->slots.size()) {
+            *current = std::make_shared_for_overwrite<detail::PinPage<T>>();
+        }
+        auto page = *current;
+        // Claim the slot before calling T, which may construct another pin.
+        auto& slot = page->slots[page->used++];
+        auto* value
+            = std::construct_at(reinterpret_cast<T*>(slot.bytes), std::forward<Args>(args)...);
+        return std::shared_ptr<T>(std::move(page), value);
+    } else {
+        return std::make_shared<T>(std::forward<Args>(args)...);
+    }
+}
+
+}   // namespace pyvec
 
 #endif   // PYVEC_HPP

@@ -7,8 +7,10 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(Catch2)
 
-add_executable(pyvec_test test_pyvec.cpp)
-target_link_libraries(pyvec_test PRIVATE Catch2::Catch2WithMain pyvec::pyvec)
+find_package(Threads REQUIRED)
+
+add_executable(pyvec_test test_pyvec.cpp test_pinned.cpp)
+target_link_libraries(pyvec_test PRIVATE Catch2::Catch2WithMain pyvec::pyvec Threads::Threads)
 list(APPEND CMAKE_MODULE_PATH "${catch2_SOURCE_DIR}/extras")
 include(Catch)
 catch_discover_tests(pyvec_test)

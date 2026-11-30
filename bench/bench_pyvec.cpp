@@ -9,15 +9,14 @@
 #include <pyvec/pyvec.hpp>
 
 using namespace ankerl;
-using namespace pycontainer;
 
 // NOLINTNEXTLINE(bugprone-exception-escape)
 int main() {
     const size_t num = 10000;
 
-    std::vector v(num, 1);
-    pyvec<int>  pv(v.begin(), v.end());
-    std::vector sv(num, std::make_shared<int>(1));
+    std::vector             v(num, 1);
+    pycontainer::pyvec<int> pv(v.begin(), v.end());
+    std::vector             sv(num, std::make_shared<int>(1));
 
     nanobench::Bench()
         .minEpochIterations(3000)
@@ -33,7 +32,7 @@ int main() {
         .run(
             "pyvec ::push_back",
             [num]() {
-                pyvec<int> v{};
+                pycontainer::pyvec<int> v{};
                 v.reserve(num);
                 for (int i = 0; i < num; ++i) { v.push_back(i); }
                 nanobench::doNotOptimizeAway(v);
@@ -50,7 +49,9 @@ int main() {
         .run("pyvec ::shallowcopy", [&]() { nanobench::doNotOptimizeAway(pv.copy()); })
         .run("pyvec ::deepcopy", [&]() { nanobench::doNotOptimizeAway(pv.deepcopy()); })
         .run("pyvec ::collect", [&]() { nanobench::doNotOptimizeAway(pv.collect()); })
-        .run("pyvec ::from_vec", [&]() { nanobench::doNotOptimizeAway(pyvec<int>{v}); })
+        .run(
+            "pyvec ::from_vec", [&]() { nanobench::doNotOptimizeAway(pycontainer::pyvec<int>{v}); }
+        )
         .run(
             "vector::sort",
             [&]() {
@@ -62,7 +63,7 @@ int main() {
         .run(
             "pyvec ::sort",
             [&]() {
-                pyvec<int> v2 = pv.copy();
+                pycontainer::pyvec<int> v2 = pv.copy();
                 v2.sort(true);
                 nanobench::doNotOptimizeAway(v2);
             }
