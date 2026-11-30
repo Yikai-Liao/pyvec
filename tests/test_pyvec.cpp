@@ -8,40 +8,40 @@
 #include <algorithm>
 
 using std::nullopt;
-using namespace pycontainer;
+using pycontainer::slice;
 
 TEST_CASE("pyvec basic editing", "[pyvec]") {
-    pyvec<int> v{1, 2, 3, 4, 5};
+    pycontainer::pyvec<int> v{1, 2, 3, 4, 5};
     REQUIRE(v.size() == 5);
     REQUIRE(v.capacity() >= 5);
     REQUIRE(v.collect() == std::vector<int>{1, 2, 3, 4, 5});
 
     SECTION("constructors") {
-        std::vector<int> tmp_vec{1, 2, 3, 4, 5};
-        pyvec<int>       tmp1(tmp_vec.begin(), tmp_vec.end());
+        std::vector<int>        tmp_vec{1, 2, 3, 4, 5};
+        pycontainer::pyvec<int> tmp1(tmp_vec.begin(), tmp_vec.end());
         REQUIRE(tmp1.collect() == tmp_vec);
-        pyvec<int> tmp2(tmp1);
+        pycontainer::pyvec<int> tmp2(tmp1);
         REQUIRE(tmp2.collect() == tmp_vec);
-        pyvec<int> tmp3(std::move(tmp2));
+        pycontainer::pyvec<int> tmp3(std::move(tmp2));
         REQUIRE(tmp3.collect() == tmp_vec);
-        std::list<int> tmp_list{1, 2, 3, 4, 5};
-        pyvec<int>     tmp4(tmp_list.begin(), tmp_list.end());
+        std::list<int>          tmp_list{1, 2, 3, 4, 5};
+        pycontainer::pyvec<int> tmp4(tmp_list.begin(), tmp_list.end());
         REQUIRE(tmp4.collect() == tmp_vec);
-        pyvec<int> tmp5(tmp4.begin(), tmp4.end());
+        pycontainer::pyvec<int> tmp5(tmp4.begin(), tmp4.end());
         REQUIRE(tmp5.collect() == tmp_vec);
 
-        pyvec<int> tmp6{std::move(tmp5)};
+        pycontainer::pyvec<int> tmp6{std::move(tmp5)};
         REQUIRE(tmp6.collect() == tmp_vec);
 
-        std::vector<int> tmp_vec2{tmp_vec};
-        pyvec<int>       tmp8(std::move(tmp_vec2));
+        std::vector<int>        tmp_vec2{tmp_vec};
+        pycontainer::pyvec<int> tmp8(std::move(tmp_vec2));
         REQUIRE(tmp8.collect() == tmp_vec);
 
         // rbegin, rend
-        pyvec<int> tmp9(tmp8.rbegin(), tmp8.rend());
+        pycontainer::pyvec<int> tmp9(tmp8.rbegin(), tmp8.rend());
         REQUIRE(tmp9.collect() == std::vector<int>{5, 4, 3, 2, 1});
 
-        pyvec<int> tmp10{};
+        pycontainer::pyvec<int> tmp10{};
         REQUIRE(tmp10.collect().empty());
     }
 
@@ -54,7 +54,7 @@ TEST_CASE("pyvec basic editing", "[pyvec]") {
         REQUIRE(v.size() == 7);
         REQUIRE(v.back() == 7);
 
-        pyvec<int> tmp{};
+        pycontainer::pyvec<int> tmp{};
         tmp.push_back(1);
         tmp.emplace_back(2);
         REQUIRE(tmp.collect() == std::vector<int>{1, 2});
@@ -93,7 +93,7 @@ TEST_CASE("pyvec basic editing", "[pyvec]") {
     }
 
     SECTION("swap") {
-        pyvec<int> tmp{1, 2, 3, -1};
+        pycontainer::pyvec<int> tmp{1, 2, 3, -1};
         v.swap(tmp);
         REQUIRE(v.collect() == std::vector<int>{1, 2, 3, -1});
         REQUIRE(tmp.collect() == std::vector<int>{1, 2, 3, 4, 5});
@@ -115,7 +115,7 @@ TEST_CASE("pyvec basic editing", "[pyvec]") {
         REQUIRE(v.collect() == std::vector<int>{6, 6, 6});
         v.assign({1, 2, 3, 4, 5});
         REQUIRE(v.collect() == std::vector<int>{1, 2, 3, 4, 5});
-        pyvec<int> tmp{6, 6, 6};
+        pycontainer::pyvec<int> tmp{6, 6, 6};
         v.assign(tmp.begin(), tmp.end());
         REQUIRE(v.collect() == std::vector<int>{6, 6, 6});
 
@@ -135,7 +135,7 @@ TEST_CASE("pyvec basic editing", "[pyvec]") {
         v.assign(v.begin(), v.end());
         REQUIRE(v.collect() == data);
 
-        pyvec<int> v2;
+        pycontainer::pyvec<int> v2;
         v2.assign(v.begin(), v.end());
         REQUIRE(v2.collect() == data);
         v2.assign(2, 2);
@@ -144,7 +144,7 @@ TEST_CASE("pyvec basic editing", "[pyvec]") {
 }
 
 TEST_CASE("pyvec basic access", "[pyvec]") {
-    pyvec<int> v{1, 2, 3, 4, 5};
+    pycontainer::pyvec<int> v{1, 2, 3, 4, 5};
     REQUIRE(v.front() == 1);
     REQUIRE(v.back() == 5);
     REQUIRE(*v.begin() == 1);
@@ -190,7 +190,7 @@ TEST_CASE("pyvec basic access", "[pyvec]") {
     }
     REQUIRE(d2.use_count() == 2);
     {
-        pyvec<int> tmp_v{};
+        pycontainer::pyvec<int> tmp_v{};
         v.swap(tmp_v);
         REQUIRE(d2.use_count() == 2);
         REQUIRE(d2.use_count() == 2);
@@ -199,11 +199,11 @@ TEST_CASE("pyvec basic access", "[pyvec]") {
 }
 
 TEST_CASE("comparison operators", "[pyvec]") {
-    pyvec<int> v1{1, 2, 3, 4, 5};
-    pyvec<int> v2{1, 2, 3, 4, 5};
-    pyvec<int> v3{1, 2, 3, 4, 6};
-    pyvec<int> v4{1, 2, 3, 4};
-    pyvec<int> v5{1, 2, 3, 4, 5, 6};
+    pycontainer::pyvec<int> v1{1, 2, 3, 4, 5};
+    pycontainer::pyvec<int> v2{1, 2, 3, 4, 5};
+    pycontainer::pyvec<int> v3{1, 2, 3, 4, 6};
+    pycontainer::pyvec<int> v4{1, 2, 3, 4};
+    pycontainer::pyvec<int> v5{1, 2, 3, 4, 5, 6};
 
     REQUIRE(v1 == v2);
     // !=
@@ -233,8 +233,8 @@ TEST_CASE("comparison operators", "[pyvec]") {
 }
 
 TEST_CASE("memory stability", "[pyvec]") {
-    pyvec<int>        v{1, 2, 3, 4, 5};
-    std::vector<int*> ptrs(5);
+    pycontainer::pyvec<int> v{1, 2, 3, 4, 5};
+    std::vector<int*>       ptrs(5);
     for (int i = 0; i < 5; ++i) { ptrs[i] = &v[i]; }
     SECTION("append & remove") {
         for (int i = 0; i < 100; ++i) {
@@ -307,7 +307,7 @@ TEST_CASE("memory stability", "[pyvec]") {
 }
 
 TEST_CASE("python interface") {
-    pyvec<int> v{1, 2, 3, 4, 5};
+    pycontainer::pyvec<int> v{1, 2, 3, 4, 5};
 
     SECTION("member functions") {
         REQUIRE(v.index(3) == 2);
@@ -338,7 +338,7 @@ TEST_CASE("python interface") {
         v2.remove(3);
         REQUIRE(v2.collect() == std::vector<int>{1, 2, 4, 5, 3});
 
-        pyvec<int> tmp{};
+        pycontainer::pyvec<int> tmp{};
         tmp.extend(v2);
         REQUIRE(tmp.collect() == std::vector<int>{1, 2, 4, 5, 3});
         tmp.extend(v2);
