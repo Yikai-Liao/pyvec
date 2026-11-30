@@ -406,6 +406,7 @@ private:
         using reference
             = std::conditional_t<Share, handle_type, std::conditional_t<Const, const T&, T&>>;
         using iterator_category = std::random_access_iterator_tag;
+        using pointer = std::conditional_t<Share, handle_type, std::add_pointer_t<reference>>;
 
         Iterator() = default;
         template<bool Other>
@@ -423,7 +424,7 @@ private:
                 return (*list_)[i];
             }
         }
-        [[nodiscard]] auto operator->() const noexcept {
+        [[nodiscard]] pointer operator->() const noexcept {
             if constexpr (Share) {
                 return operator*();
             } else {
@@ -794,18 +795,26 @@ public:
     void extend(std::span<const T> values) {
         if (values.empty()) { return; }
         if (auto* dest = flat()) {
-            const auto next_size = added_size(size(), values.size());
-            if constexpr (std::is_nothrow_move_constructible_v<T>) {
-                Flat       copies(values.begin(), values.end());
-                const auto growth
-                    = std::min(dest->max_size() - dest->capacity(), dest->capacity() / 2);
-                if (next_size > dest->capacity()) {
-                    dest->reserve(std::max(next_size, dest->capacity() + growth));
+            const auto before    = dest->size();
+            const auto next_size = added_size(before, values.size());
+            if (next_size <= dest->capacity()) {
+                try {
+                    for (const auto& value : values) { dest->emplace_back(value); }
+                } catch (...) {
+                    while (dest->size() > before) { dest->pop_back(); }
+                    throw;
                 }
+                return;
+            }
+            const auto growth = std::min(dest->max_size() - dest->capacity(), dest->capacity() / 2);
+            const auto capacity = std::max(next_size, dest->capacity() + growth);
+            if constexpr (std::is_nothrow_move_constructible_v<T>) {
+                Flat copies(values.begin(), values.end());
+                dest->reserve(capacity);
                 for (auto& value : copies) { dest->emplace_back(std::move(value)); }
             } else {
                 Flat next;
-                next.reserve(next_size);
+                next.reserve(capacity);
                 for (const auto& value : *dest) { next.emplace_back(value); }
                 for (const auto& value : values) { next.emplace_back(value); }
                 dest->swap(next);

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -65,6 +66,12 @@ TEST_CASE("value and shared iterators are random access") {
     REQUIRE(first[2] == 3);
     REQUIRE(notes.share_end() - notes.share_begin() == 3);
     REQUIRE(notes.share_begin()[1] == notes.share(1));
+
+    auto text = PyVec<std::string>::adopt({"first", "second"});
+    REQUIRE(std::make_reverse_iterator(text.cend())->size() == 6);
+    std::make_reverse_iterator(text.end())->append("!");
+    REQUIRE(text.back() == "second!");
+    REQUIRE(std::make_reverse_iterator(text.share_end())->size() == 7);
 }
 
 TEST_CASE("shared slices retain touched pages and no unrelated page") {
@@ -78,6 +85,23 @@ TEST_CASE("shared slices retain touched pages and no unrelated page") {
     REQUIRE(slice.front() == 13);
     slice.clear();
     REQUIRE(touched.expired());
+}
+
+TEST_CASE("shared handles point to live objects after their list releases storage") {
+    auto text        = PyVec<std::string>::adopt({"stable string", "another string"});
+    auto text_handle = text.share(0);
+    REQUIRE(text_handle.get() == std::addressof(text[0]));
+    REQUIRE(text_handle->size() == 13);
+    text.clear();
+    REQUIRE(text_handle->substr(7) == "string");
+
+    std::vector<std::unique_ptr<int>> values;
+    for (int i = 0; i < 300; ++i) { values.push_back(std::make_unique<int>(i)); }
+    auto move_only   = PyVec<std::unique_ptr<int>>::adopt(std::move(values));
+    auto cell_handle = move_only.share(257);
+    REQUIRE(cell_handle.get() == std::addressof(move_only[257]));
+    move_only.clear();
+    REQUIRE(**cell_handle == 257);
 }
 
 TEST_CASE("self insertion and cross-list handles release their owners") {
@@ -135,6 +159,9 @@ TEST_CASE("list operations reorder handles and preserve equal-key order") {
     REQUIRE(notes[1] == Pair{0, 5});
     REQUIRE(notes.erase_if([](const Pair& v) { return v.first == 1; }) == 2);
     REQUIRE(notes.share(0) == first);
+    REQUIRE(
+        std::vector<Pair>(notes.begin(), notes.end()) == std::vector<Pair>{{2, 0}, {0, 5}, {2, 2}}
+    );
     REQUIRE(second->second == 1);
 }
 
@@ -210,4 +237,35 @@ TEST_CASE("nothrow-movable values keep identity across mode upgrades") {
     auto moved = std::move(copy);
     REQUIRE(copy.empty());
     REQUIRE(pin == moved.share(0));
+}
+
+TEST_CASE("flat extension reuses reserved storage for throwing copies") {
+    struct Counted {
+        int* copies;
+        int  value;
+
+        Counted(int& count, int id) : copies(&count), value(id) {}
+        Counted(const Counted& other) : copies(other.copies), value(other.value) {
+            ++*copies;
+            if (value < 0) { throw std::runtime_error("copy failed"); }
+        }
+    };
+
+    int            copies = 0;
+    PyVec<Counted> notes;
+    notes.reserve(6);
+    notes.emplace_back(copies, 1);
+    auto*            data = notes.flat_data();
+    const std::array batch{Counted(copies, 2), Counted(copies, 3)};
+    notes.extend(batch);
+    notes.extend({notes.flat_data(), 1});
+    REQUIRE(copies == 3);
+    REQUIRE(notes.flat_data() == data);
+    REQUIRE(notes.back().value == 1);
+    const std::array bad_batch{Counted(copies, 4), Counted(copies, -5)};
+    REQUIRE_THROWS_AS(notes.extend(bad_batch), std::runtime_error);
+    REQUIRE(copies == 5);
+    REQUIRE(notes.flat_data() == data);
+    REQUIRE(notes.size() == 4);
+    REQUIRE(notes.back().value == 1);
 }
