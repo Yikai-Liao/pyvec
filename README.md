@@ -91,7 +91,7 @@ find_package(pyvec 0.2 CONFIG REQUIRED)
 target_link_libraries(my_target PRIVATE pyvec::pyvec)
 ```
 
-`PYVEC_INSTALL` defaults to `ON` for stand-alone builds and `OFF` for embedded builds. `PYVEC_BUILD_TESTS` and `PYVEC_BUILD_BENCHMARKS` default to `OFF`; enabling them fetches Catch2 and nanobench, respectively.
+`PYVEC_INSTALL` defaults to `ON` for stand-alone builds and `OFF` for embedded builds. `PYVEC_BUILD_TESTS` and `PYVEC_BUILD_BENCHMARKS` default to `OFF`; enabling them fetches Catch2 and Google Benchmark, respectively.
 
 ### API overview
 
@@ -142,7 +142,20 @@ prek run --all-files
 clice lint
 ```
 
-Use `asan-ubsan` in place of `dev` to run AddressSanitizer and UndefinedBehaviorSanitizer with GCC or Clang. Enable `-DPYVEC_BUILD_BENCHMARKS=ON` to build `pyvec_bench`.
+Use `asan-ubsan` in place of `dev` to run AddressSanitizer and UndefinedBehaviorSanitizer with GCC or Clang.
+
+### Benchmarks
+
+Benchmarks use Google Benchmark (`pyvec_bench` for pure timing and `pyvec_bench_mem` for deterministic `operator new`/`delete` heap tracking) orchestrated by a Bun + TypeScript CLI that renders standalone light/dark SVG figures:
+
+```sh
+bun install
+bun run bench compare HEAD --plan smoke        # paired AB/BA time + memory screen vs HEAD
+bun run bench baselines                        # PyVec vs std::vector, std::deque, std::vector<shared_ptr>
+bun run bench report bench/results/<run-dir>   # regenerate SVGs & Markdown offline
+```
+
+Pull requests touching `include/` or `bench/` run paired time and heap-memory benchmarks against the PR merge-base in `.github/workflows/benchmark.yml` and post SVG charts and detail tables directly to the PR.
 
 CI runs the test suite on Linux, macOS, and Windows, exercises `add_subdirectory()`, `FetchContent`, and `find_package()` consumers (including from a relocated CPack tarball built with CMake 3.21), runs `asan-ubsan`, and checks formatting and `clice lint`. Pushing a `vX.Y.Z` tag matching the CMake project version runs the full CI workflow and publishes the verified archive as a GitHub release asset.
 

@@ -1,0 +1,338 @@
+# SPDX-License-Identifier: MIT
+schema = 1
+
+[sampling.fast]
+samples = 13
+warmup_seconds = 0.03
+min_time_seconds = 0.02
+
+[sampling.medium]
+samples = 13
+warmup_seconds = 0.03
+min_time_seconds = 0.03
+
+[sampling.slow]
+samples = 11
+warmup_seconds = 0.02
+min_time_seconds = 0.04
+
+[[groups]]
+id = "scan"
+title = "SCAN & ACCESS"
+order = 0
+description = "Sequential iteration across flat, paged, and shuffled indirect storage"
+
+[[groups]]
+id = "alloc"
+title = "ALLOCATION & PROMOTION"
+order = 1
+description = "Page-batched handle slab and lazy flat-to-paged promotion"
+
+[[groups]]
+id = "handles"
+title = "HANDLES & SLICING"
+order = 2
+description = "Bulk shared-handle insertion and unit-step shared slicing"
+
+[[groups]]
+id = "reorder"
+title = "SLOT REORDERING"
+order = 3
+description = "Stable sort without moving pinned values (small trivial and large records)"
+
+[[groups]]
+id = "mutate"
+title = "MUTATION & CHURN"
+order = 4
+description = "Predicate erasure, indirect free-list churn, and deep copy back to flat"
+
+[[groups]]
+id = "memory"
+title = "MEMORY & RECLAMATION"
+order = 5
+description = "Resident page footprint and untouched-page reclamation on shared slices"
+
+[[groups]]
+id = "anchor"
+title = "STD::VECTOR BASELINE"
+order = 6
+description = "Fixed std::vector<Note> reference for host-noise sanity and relative speed"
+
+# Concise PR regression suite (16 cases across 6 groups)
+[[cases]]
+id = "scan/flat/100000"
+group = "scan"
+label = "Flat scan"
+detail = "100,000 Notes (12 B)"
+budget = "fast"
+
+[[cases]]
+id = "scan/paged/100000"
+group = "scan"
+label = "Paged scan"
+detail = "100,000 Notes (4 KiB pages)"
+budget = "fast"
+
+[[cases]]
+id = "scan/indirect-shuffled/100000"
+group = "scan"
+label = "Indirect scan (shuffled)"
+detail = "100,000 Notes"
+budget = "fast"
+
+[[cases]]
+id = "alloc/make-pinned/100000"
+group = "alloc"
+label = "make_pinned<Note>"
+detail = "100,000 handles (4 KiB slab)"
+budget = "medium"
+
+[[cases]]
+id = "alloc/promote-note/100000"
+group = "alloc"
+label = "Promote flat → paged"
+detail = "100,000 Notes (12 B inline)"
+budget = "medium"
+
+[[cases]]
+id = "alloc/promote-record/10000"
+group = "alloc"
+label = "Promote flat → paged (96 B)"
+detail = "10,000 Records (Cell path)"
+budget = "slow"
+
+[[cases]]
+id = "handles/extend-shared/50000"
+group = "handles"
+label = "extend_shared bulk"
+detail = "50,000 pinned Notes"
+budget = "medium"
+
+[[cases]]
+id = "handles/slice-shared/100000"
+group = "handles"
+label = "slice_shared (step 1)"
+detail = "50,000 of 100,000 Notes"
+budget = "medium"
+
+[[cases]]
+id = "handles/replace-slice/50000"
+group = "handles"
+label = "replace_slice_shared"
+detail = "10,000 middle slots"
+budget = "slow"
+
+[[cases]]
+id = "reorder/sort-paged-note/100000"
+group = "reorder"
+label = "sort (paged Note)"
+detail = "100,000 random Notes"
+budget = "slow"
+
+[[cases]]
+id = "reorder/sort-paged-record/20000"
+group = "reorder"
+label = "sort (paged 96 B Record)"
+detail = "20,000 random Records"
+budget = "slow"
+
+[[cases]]
+id = "mutate/erase-if-paged/100000"
+group = "mutate"
+label = "erase_if (50% removed)"
+detail = "100,000 paged Notes"
+budget = "slow"
+
+[[cases]]
+id = "mutate/churn-indirect/20000"
+group = "mutate"
+label = "pop + push_back_shared"
+detail = "4,000 ops on 20,000 Notes"
+budget = "medium"
+
+[[cases]]
+id = "mutate/deep-copy-indirect/100000"
+group = "mutate"
+label = "Deep copy (indirect → flat)"
+detail = "100,000 shuffled Notes"
+budget = "medium"
+
+[[cases]]
+id = "memory/footprint-paged/100000"
+group = "memory"
+label = "Paged footprint"
+detail = "100,000 Notes retained"
+budget = "medium"
+
+[[cases]]
+id = "memory/reclaim-slice/100000"
+group = "memory"
+label = "Slice page reclamation"
+detail = "25,000 of 100,000 kept"
+budget = "medium"
+
+[[cases]]
+id = "anchor/std-vector-scan/100000"
+group = "anchor"
+label = "std::vector<Note> scan"
+detail = "100,000 Notes (baseline anchor)"
+budget = "fast"
+
+[[cases]]
+id = "anchor/std-vector-sort/100000"
+group = "anchor"
+label = "std::vector<Note> sort"
+detail = "100,000 Notes (baseline anchor)"
+budget = "slow"
+
+# Baseline container comparisons (17 cases, 5 workloads at one representative size each)
+[[implementations]]
+id = "pyvec-flat"
+label = "PyVec (flat)"
+detail = "contiguous std::vector<T>"
+tone = "primary"
+
+[[implementations]]
+id = "pyvec-paged"
+label = "PyVec (paged)"
+detail = "4 KiB inline pages"
+tone = "alternate"
+
+[[implementations]]
+id = "pyvec-indirect-ordered"
+label = "PyVec (indirect, ordered)"
+detail = "slot table in page order"
+tone = "secondary"
+
+[[implementations]]
+id = "pyvec-indirect-shuffled"
+label = "PyVec (indirect, shuffled)"
+detail = "slot table after sort"
+tone = "secondary"
+
+[[implementations]]
+id = "pyvec-pinned"
+label = "pyvec::make_pinned"
+detail = "4 KiB thread-local page"
+tone = "primary"
+
+[[implementations]]
+id = "pyvec-extend-shared"
+label = "PyVec::extend_shared"
+detail = "batched shared insert"
+tone = "primary"
+
+[[implementations]]
+id = "pyvec-slice-shared"
+label = "PyVec::slice_shared"
+detail = "shared slice (step 1)"
+tone = "primary"
+
+[[implementations]]
+id = "std-vector"
+label = "std::vector<T>"
+detail = "contiguous, unstable refs"
+tone = "comparison"
+
+[[implementations]]
+id = "std-deque"
+label = "std::deque<T>"
+detail = "chunked, no handles"
+tone = "comparison"
+
+[[implementations]]
+id = "std-vector-shared"
+label = "std::vector<shared_ptr<T>>"
+detail = "heap alloc per element"
+tone = "comparison"
+
+[[implementations]]
+id = "std-make-shared"
+label = "std::make_shared<T>"
+detail = "1 heap alloc per handle"
+tone = "comparison"
+
+[[workloads]]
+id = "scan-note"
+title = "Sequential scan (100,000 Notes · 12 B)"
+guide = "Speed normalized to std::vector<Note> (1×) · higher is faster · retained memory & allocs shown"
+reference = "std-vector"
+reference_label = "std::vector<Note>"
+primary = "pyvec-paged"
+lengths = [100000]
+headline_n = 100000
+implementations = [
+  "std-vector",
+  "pyvec-flat",
+  "pyvec-paged",
+  "std-deque",
+  "pyvec-indirect-ordered",
+  "pyvec-indirect-shuffled",
+  "std-vector-shared",
+]
+
+[[workloads]]
+id = "construct-handle"
+title = "Stable handle construction (100,000 Notes)"
+guide = "Speed normalized to std::make_shared<Note> (1×) · higher is faster"
+reference = "std-make-shared"
+reference_label = "std::make_shared"
+primary = "pyvec-pinned"
+lengths = [100000]
+headline_n = 100000
+implementations = ["pyvec-pinned", "std-make-shared"]
+
+[[workloads]]
+id = "push-back-note"
+title = "Append values (100,000 Notes · 12 B)"
+guide = "Speed normalized to std::vector<Note> (1×) · flat fast path, paged, and shared_ptr"
+reference = "std-vector"
+reference_label = "std::vector<Note>"
+primary = "pyvec-flat"
+lengths = [100000]
+headline_n = 100000
+implementations = ["std-vector", "pyvec-flat", "pyvec-paged", "std-vector-shared"]
+
+[[workloads]]
+id = "sort-note"
+title = "Stable sort (100,000 Notes · 12 B)"
+guide = "Speed normalized to std::vector<Note> (1×) · flat in-place vs paged slot-ID vs shared_ptr"
+reference = "std-vector"
+reference_label = "std::vector<Note>"
+primary = "pyvec-flat"
+lengths = [100000]
+headline_n = 100000
+implementations = ["std-vector", "pyvec-flat", "pyvec-paged", "std-vector-shared"]
+
+[[workloads]]
+id = "sort-record"
+title = "Stable sort (20,000 Records · 96 B)"
+guide = "Speed normalized to std::vector<Record> (1×) · slot-ID sort vs moving 96 B values"
+reference = "std-vector"
+reference_label = "std::vector<Record>"
+primary = "pyvec-paged"
+lengths = [20000]
+headline_n = 20000
+implementations = ["pyvec-paged", "std-vector-shared", "pyvec-flat", "std-vector"]
+
+[[workloads]]
+id = "append-shared"
+title = "Append shared handles (50,000 pinned Notes)"
+guide = "Speed vs std::vector<shared_ptr<Note>> · higher is faster"
+reference = "std-vector-shared"
+reference_label = "vector<shared_ptr>"
+primary = "pyvec-extend-shared"
+lengths = [50000]
+headline_n = 50000
+implementations = ["std-vector-shared", "pyvec-extend-shared"]
+
+[[workloads]]
+id = "slice-shared"
+title = "Shared contiguous slice (50,000 of 100,000 Notes)"
+guide = "Speed vs std::vector<shared_ptr<Note>> · higher is faster"
+reference = "std-vector-shared"
+reference_label = "vector<shared_ptr>"
+primary = "pyvec-slice-shared"
+lengths = [100000]
+headline_n = 100000
+implementations = ["std-vector-shared", "pyvec-slice-shared"]

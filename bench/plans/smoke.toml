@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT
+# Fast smoke check covering scan, slab allocation, reorder, and memory retention.
+schema = 1
+kind = "pr"
+cases = [
+  "scan/flat/100000",
+  "scan/paged/100000",
+  "alloc/make-pinned/100000",
+  "reorder/sort-paged-note/100000",
+  "memory/footprint-paged/100000",
+  "memory/reclaim-slice/100000",
+  "anchor/std-vector-scan/100000",
+]

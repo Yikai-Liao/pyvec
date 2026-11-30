@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Full PR regression suite (16 pyvec cases + 2 std::vector<Note> anchors).
+schema = 1
+kind = "pr"
+groups = ["scan", "alloc", "handles", "reorder", "mutate", "memory", "anchor"]
