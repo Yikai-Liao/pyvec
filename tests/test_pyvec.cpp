@@ -355,6 +355,185 @@ TEST_CASE("throwing copies leave flat value edits unchanged") {
     REQUIRE(contents(values) == std::vector<int>{1, 3});
 }
 
+TEST_CASE("try_flatten keeps the flat buffer", "[try_flatten]") {
+    PyVec<int>  values{1, 2, 3};
+    const auto* address = values.flat_data();
+    REQUIRE(values.try_flatten());
+    REQUIRE(values.is_flat());
+    REQUIRE(values.flat_data() == address);
+    REQUIRE(std::vector<int>(values.begin(), values.end()) == std::vector<int>{1, 2, 3});
+}
+
+TEST_CASE("try_flatten waits for handles to paged values", "[try_flatten]") {
+    const auto check = []<typename T>(std::initializer_list<T> input) {
+        PyVec<T>    values(input);
+        auto        handle  = values.at_shared(1);
+        const auto* address = handle.get();
+        REQUIRE_FALSE(values.try_flatten());
+        REQUIRE_FALSE(values.is_flat());
+        REQUIRE(&values[1] == address);
+        REQUIRE(handle.get() == address);
+        REQUIRE(std::ranges::equal(values, input));
+
+        handle.reset();
+        REQUIRE(values.try_flatten());
+        REQUIRE(values.is_flat());
+        REQUIRE(std::ranges::equal(values, input));
+    };
+    check({1, 2, 3});
+    check({std::string("one"), std::string("two"), std::string("three")});
+}
+
+TEST_CASE("try_flatten waits for handles to edited values", "[try_flatten]") {
+    const auto check = []<typename T>(T first, T erased, T last, T inserted) {
+        PyVec<T>    values{first, erased, last};
+        auto        handle  = values.at_shared(2);
+        const auto* address = handle.get();
+        values.erase(1);
+        values.insert(1, inserted);
+        const auto expected = std::array{first, inserted, last};
+
+        REQUIRE_FALSE(values.try_flatten());
+        REQUIRE_FALSE(values.is_flat());
+        REQUIRE(&values[2] == address);
+        REQUIRE(handle.get() == address);
+        REQUIRE(std::ranges::equal(values, expected));
+
+        handle.reset();
+        REQUIRE(values.try_flatten());
+        REQUIRE(values.is_flat());
+        REQUIRE(std::ranges::equal(values, expected));
+    };
+    check(1, 2, 3, 4);
+    check(std::string("one"), std::string("two"), std::string("three"), std::string("four"));
+}
+
+TEST_CASE("try_flatten follows logical order past released pages", "[try_flatten]") {
+    const auto page_size = pyvec::detail::PagedValues<int>::page_size;
+    PyVec<int> values{std::vector<int>(page_size + 3, 0)};
+    values[page_size]     = 1;
+    values[page_size + 1] = 2;
+    values[page_size + 2] = 3;
+    static_cast<void>(values.at_shared(0));
+    values.erase_slice({0, page_size, 1});
+    values.reverse();
+    REQUIRE(values.try_flatten());
+    REQUIRE(values.is_flat());
+    REQUIRE(std::vector<int>(values.begin(), values.end()) == std::vector<int>{3, 2, 1});
+}
+
+TEST_CASE("try_flatten waits for shared sequences", "[try_flatten]") {
+    PyVec<int> values{1, 2, 3};
+    {
+        PyVec<int> other;
+        SECTION("page-aligned shallow copy") { other = values.shallow_copy(); }
+        SECTION("unaligned slice") { other = values.slice_shared({1, 2, 1}); }
+        REQUIRE_FALSE(values.try_flatten());
+        REQUIRE_FALSE(other.try_flatten());
+        REQUIRE_FALSE(values.is_flat());
+        REQUIRE_FALSE(other.is_flat());
+    }
+    REQUIRE(values.try_flatten());
+    REQUIRE(values.is_flat());
+    REQUIRE(std::vector<int>(values.begin(), values.end()) == std::vector<int>{1, 2, 3});
+}
+
+TEST_CASE("try_flatten groups a page with handles to its removed slots", "[try_flatten]") {
+    PyVec<int> values{1, 2, 3};
+    auto       handle = values.at_shared(0);
+    values.erase(0);
+    values.push_back_shared(std::move(handle));
+    REQUIRE(values.try_flatten());
+    REQUIRE(values.is_flat());
+    REQUIRE(std::vector<int>(values.begin(), values.end()) == std::vector<int>{2, 3, 1});
+}
+
+TEST_CASE("try_flatten refuses multiple slots for the same value", "[try_flatten]") {
+    PyVec<int> values{1, 2, 3};
+    SECTION("page slot and shared owner") { values.set_shared(1, values.at_shared(0)); }
+    SECTION("two owners of one object") {
+        auto handle = std::make_shared<int>(1);
+        values.set_shared(0, handle);
+        values.set_shared(1, std::move(handle));
+    }
+    SECTION("two control blocks for one object") {
+        auto handle = std::make_shared<int>(1);
+        auto alias  = std::shared_ptr<int>(std::make_shared<int>(0), handle.get());
+        values.set_shared(0, std::move(handle));
+        values.set_shared(1, std::move(alias));
+    }
+    SECTION("page slot and shared owner with different control blocks") {
+        auto handle = values.at_shared(0);
+        auto alias  = std::shared_ptr<int>(std::make_shared<int>(0), handle.get());
+        values.set_shared(1, std::move(alias));
+    }
+    SECTION("shared self-replacement") {
+        values.replace_slice_shared({1, 2, 1}, values);
+        values.erase(2);
+    }
+    REQUIRE_FALSE(values.try_flatten());
+    REQUIRE_FALSE(values.is_flat());
+    REQUIRE(&values[0] == &values[1]);
+    REQUIRE(std::vector<int>(values.begin(), values.end()) == std::vector<int>{1, 1, 3});
+    values.erase(1);
+    REQUIRE(values.try_flatten());
+    REQUIRE(values.is_flat());
+    REQUIRE(std::vector<int>(values.begin(), values.end()) == std::vector<int>{1, 3});
+}
+
+TEST_CASE("try_flatten accounts for the current pin page", "[try_flatten]") {
+    struct Note {
+        int time;
+    };
+
+    PyVec<Note> values;
+    values.push_back_shared(pyvec::make_handle<Note>(1));
+    values.push_back_shared(pyvec::make_handle<Note>(2));
+    const auto* address = &values[1];
+    SECTION("an external handle keeps the page shared") {
+        auto handle = values.at_shared(1);
+        REQUIRE_FALSE(values.try_flatten());
+        REQUIRE_FALSE(values.is_flat());
+        REQUIRE(&values[1] == address);
+        REQUIRE(handle.get() == address);
+        REQUIRE(values[0].time == 1);
+        REQUIRE(values[1].time == 2);
+    }
+    SECTION("another sequence keeps the page shared through a different slot") {
+        PyVec<Note> other;
+        other.push_back_shared(pyvec::make_handle<Note>(3));
+        REQUIRE_FALSE(values.try_flatten());
+        REQUIRE_FALSE(other.try_flatten());
+        REQUIRE_FALSE(values.is_flat());
+        REQUIRE(&values[1] == address);
+    }
+    REQUIRE(values.try_flatten());
+    REQUIRE(values.is_flat());
+    REQUIRE(values[0].time == 1);
+    REQUIRE(values[1].time == 2);
+}
+
+TEST_CASE("throwing copies leave try_flatten storage unchanged", "[try_flatten]") {
+    int                reject = 0;
+    PyVec<ThrowOnCopy> values;
+    for (int v : {1, 2, 3}) { values.emplace_back(v, &reject); }
+    static_cast<void>(values.at_shared(0));
+    SECTION("paged") {}
+    SECTION("indirect") { values.reverse(); }
+    const auto* address  = &values[0];
+    const auto  contents = [&] {
+        std::vector<int> out;
+        for (const auto& value : values) { out.push_back(value.value); }
+        return out;
+    };
+    const auto expected = contents();
+    reject              = 2;
+    REQUIRE_THROWS_AS(values.try_flatten(), std::runtime_error);
+    REQUIRE_FALSE(values.is_flat());
+    REQUIRE(&values[0] == address);
+    REQUIRE(contents() == expected);
+}
+
 TEST_CASE("throwing flat sort leaves values and storage unchanged") {
     PyVec<int> values{3, 1, 2};
     const auto before = std::vector<int>(values.begin(), values.end());

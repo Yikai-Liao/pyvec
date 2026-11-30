@@ -99,6 +99,7 @@ target_link_libraries(my_target PRIVATE pyvec::pyvec)
 |---|---|
 | `PyVec(std::vector<T>&&)` / `PyVec{...}` / `extract_flat() &&` | Transfer a vector into flat storage in O(1), construct from values, or move it back out while flat |
 | `is_flat()`, `flat_span()`, `flat_data()` | Inspect contiguous storage (`std::nullopt` / `nullptr` once promoted) |
+| `try_flatten()` | Return to contiguous storage when no handle outside the sequence remains; `false` leaves storage unchanged |
 | `operator[]`, `at`, `front`, `back` | Unchecked (`[]`, `front`, `back`) or bounds-checked (`at`) element access |
 | `begin` / `end`, `rbegin` / `rend` | Random-access value iterators; assigning mutates elements in place |
 | `handles()`, `share_begin` / `share_end` | Random-access range / iterators yielding owning `std::shared_ptr<T>` handles |
@@ -115,7 +116,7 @@ See [`include/pyvec/pyvec.hpp`](include/pyvec/pyvec.hpp) for full per-method pre
 
 ## Storage model and contracts
 
-- **One-way storage promotion.** A `PyVec` starts flat (`std::vector<T>`) and stays flat until handles are taken or written: inserts, removals and reorders edit the vector directly. Taking handles from a non-empty list promotes to direct paged storage; shared-handle writes, and slot reorders, removals or mid-sequence inserts on paged storage, promote to indirect slot storage. `clear()` empties the sequence without demoting back to flat storage; a deep copy (`PyVec(const PyVec&)`) creates a fresh flat sequence.
+- **Lazy storage promotion.** A `PyVec` starts flat (`std::vector<T>`) and stays flat until handles are taken or written: inserts, removals and reorders edit the vector directly. Taking handles from a non-empty list promotes to direct paged storage; shared-handle writes, and slot reorders, removals or mid-sequence inserts on paged storage, promote to indirect slot storage. No operation demotes storage on its own; `clear()` keeps the current mode. `try_flatten()` moves the values back into flat storage once no handle outside the sequence remains, and a deep copy (`PyVec(const PyVec&)`) creates a fresh flat sequence.
 - **Element requirements.** `T` must be addressable (`bool` is rejected at compile time) and either copy-constructible or nothrow move-constructible.
 - **Lifetimes and invalidation.** Owning handles (`std::shared_ptr<T>`) survive all container mutations and container destruction. References, `flat_data()` pointers, and iterators (`iterator`, `const_iterator`, `shared_iterator`) borrow until the next structural mutation or storage promotion.
 - **Normalized slices.** `Slice{start, count, step}` expects C++-normalized indices: `step != 0`, a negative `step` walks backward from `start`, an empty slice (`count == 0`) may start at `size()`, and every index visited by a nonempty slice must lie in `[0, size())`. Unit-step (`step == 1`) replacement may change the length; extended-slice (`step != 1`) replacement requires `count == slice.count`.
