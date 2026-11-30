@@ -168,13 +168,19 @@ export function renderMemoryChangesSvg(summary: ComparisonSummary, baseLabel: st
   });
 }
 
-/** Shared one-line same-host `std::vector<Note>` reference summary. */
-export function renderAnchorLine(summary: ComparisonSummary): string | null {
-  if (!summary.relativeToStdVector.length) return null;
-  const rel = summary.relativeToStdVector
-    .map(({ label, speed }) => `${label} **${formatRatio(speed)}**`)
-    .join(" · ");
-  return `**vs \`std::vector<Note>\` (1×, same host)**: ${rel}`;
+/** Shared same-host reference table for local and PR reports. */
+export function renderStdComparisonTable(summary: ComparisonSummary): string | null {
+  if (!summary.stdComparisons.length) return null;
+  return [
+    "**vs std (1× = parity, same host, higher is faster)**",
+    "",
+    "| Operation | Storage | Reference | main | PR |",
+    "|---|---|---|---:|---:|",
+    ...summary.stdComparisons.map(
+      (row) =>
+        `| ${row.operation} | ${row.storage} | \`${row.reference}\` | ${formatRatio(row.mainSpeed)} | ${formatRatio(row.prSpeed)} |`,
+    ),
+  ].join("\n");
 }
 
 /** Shared Markdown detail table for local and PR reports. */
@@ -248,14 +254,14 @@ export async function renderLocalReport(directory: string, input?: LocalRun) {
   });
 
   const baseLabel = run.baseline.slice(0, 7);
-  const anchorLine = renderAnchorLine(summary);
+  const stdTable = renderStdComparisonTable(summary);
   const markdown = `# Local revision comparison
 
 Baseline: \`${run.baseline}\` · Current HEAD: \`${run.head}\` (${run.dirty ? "dirty working tree" : "clean"}).
 
 - **Timing**: adjacent AB/BA Google Benchmark samples (ASLR \`${run.host.aslr}\`, CPU \`${run.host.affinity}\`). Alerts require the entire 99% median interval outside \`0.95–1.05\`.
 - **Memory**: deterministic epoch-scoped \`pyvec_bench_mem\` counters. Alerts fire on > 2% and > 4 KiB (or > 4 allocations).
-${anchorLine ? `\n${anchorLine}\n` : ""}
+${stdTable ? `\n${stdTable}\n` : ""}
 ![Working tree against baseline](local.svg)
 
 ![Time change overview](changes.svg)

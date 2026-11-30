@@ -97,6 +97,8 @@ export interface HostInfo {
 export interface StdVectorRefs {
   scanNs?: number;
   sortNs?: number;
+  pushBackNs?: number;
+  makeSharedNs?: number;
 }
 
 export interface LocalRun extends RevisionPair {
@@ -262,6 +264,19 @@ export function summarizeLocal(
   });
 }
 
+const STD_REFERENCE_ROWS = [
+  ["scan", "flat", "scan/flat/100000", "scanNs"],
+  ["scan", "paged", "scan/paged/100000", "scanNs"],
+  ["scan", "indirect", "scan/indirect-shuffled/100000", "scanNs"],
+  ["scan", "indirect, edited", "scan/indirect-edited/100000", "scanNs"],
+  ["push_back", "flat", "alloc/push-back-flat/100000", "pushBackNs"],
+  ["push_back", "paged", "alloc/push-back-paged/100000", "pushBackNs"],
+  ["sort", "flat", "reorder/sort-flat-note/100000", "sortNs"],
+  ["sort", "paged", "reorder/sort-paged-note/100000", "sortNs"],
+  ["sort", "indirect, edited", "reorder/sort-indirect-edited/100000", "sortNs"],
+  ["make_handle", "—", "alloc/make-pinned/100000", "makeSharedNs"],
+] as const;
+
 /** Single authoritative aggregate of per-case timing and memory verdicts from one host run. */
 export function summarizeComparison(rows: LocalSummary[], stdVectorNs?: StdVectorRefs) {
   if (!rows.length) throw new Error("Comparison summary requires at least one case");
@@ -281,11 +296,21 @@ export function summarizeComparison(rows: LocalSummary[], stdVectorNs?: StdVecto
     .filter((v): v is number => v !== null && v > 0);
 
   const byId = new Map(ordered.map((r) => [r.id, r]));
-  const speedVs = (targetId: string, refNs: number | undefined, label: string) => {
-    const target = byId.get(targetId);
-    if (!refNs || refNs <= 0 || !target || target.currentMedianNs <= 0) return [];
-    return [{ label, speed: refNs / target.currentMedianNs }];
-  };
+  const stdComparisons = STD_REFERENCE_ROWS.flatMap(([operation, storage, id, refKey]) => {
+    const row = byId.get(id);
+    if (!row || row.baselineMedianNs <= 0 || row.currentMedianNs <= 0) return [];
+    const refNs = stdVectorNs?.[refKey];
+    if (!refNs || refNs <= 0) return [];
+    return [
+      {
+        operation,
+        storage,
+        reference: refKey === "makeSharedNs" ? "std::make_shared<Note>" : "std::vector<Note>",
+        mainSpeed: refNs / row.baselineMedianNs,
+        prSpeed: refNs / row.currentMedianNs,
+      },
+    ];
+  });
 
   const parts = [
     ...(slower.length ? [`${slower.length} slower`] : []),
@@ -304,13 +329,7 @@ export function summarizeComparison(rows: LocalSummary[], stdVectorNs?: StdVecto
     timeGeomean: geomean(ordered.map((r) => r.ratio)),
     peakGeomean: peakRatios.length ? geomean(peakRatios) : 1,
     retainedGeomean: retainedRatios.length ? geomean(retainedRatios) : 1,
-    relativeToStdVector: [
-      ...speedVs("scan/flat/100000", stdVectorNs?.scanNs, "scan flat"),
-      ...speedVs("scan/paged/100000", stdVectorNs?.scanNs, "scan paged"),
-      ...speedVs("scan/indirect-shuffled/100000", stdVectorNs?.scanNs, "scan indirect"),
-      ...speedVs("scan/indirect-edited/100000", stdVectorNs?.scanNs, "scan indirect edited"),
-      ...speedVs("reorder/sort-paged-note/100000", stdVectorNs?.sortNs, "sort paged"),
-    ],
+    stdComparisons,
     headline: parts.join(", ") || "no regression alert",
   };
 }

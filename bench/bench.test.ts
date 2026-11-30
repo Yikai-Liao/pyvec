@@ -58,9 +58,10 @@ test("parseCpuList accepts single CPUs and ranges while rejecting inverted or ma
 
 test("catalog presets resolve expected PR and baseline cases", () => {
   const prCases = resolvePrCases({ preset: "pr" });
-  assert.equal(PR_CASES.length, 23);
+  assert.equal(PR_CASES.length, 24);
   assert.equal(prCases.length, PR_CASES.length);
   assert.ok(prCases.includes("scan/indirect-edited/100000"));
+  assert.ok(prCases.includes("reorder/sort-flat-note/100000"));
   assert.ok(prCases.includes("reorder/sort-indirect-edited/100000"));
   assert.ok(prCases.includes("mutate/edit-paged/100000"));
   assert.ok(resolvePrCases({ preset: "smoke" }).includes("scan/flat/100000"));
@@ -108,7 +109,7 @@ test("memory verdict respects percentage threshold and byte floor", () => {
   assert.equal(classifyMemoryDelta(1_000_000, 1_010_000, 4096).verdict, "unchanged");
 });
 
-test("comparison summary computes same-host std::vector speed ratios and renders SVGs + Markdown", () => {
+test("comparison summary computes main and PR speeds against std references and renders SVGs + Markdown", () => {
   const rows: LocalSummary[] = [
     {
       id: "scan/paged/100000",
@@ -161,7 +162,19 @@ test("comparison summary computes same-host std::vector speed ratios and renders
   assert.equal(summary.faster.length, 1);
   assert.equal(summary.memHigher.length, 1);
   assert.equal(summary.regressions, 1);
-  assert.ok(Math.abs(summary.relativeToStdVector[0].speed - 16200 / 40500) < 1e-9);
+  assert.deepEqual(summary.stdComparisons, [
+    {
+      operation: "scan",
+      storage: "paged",
+      reference: "std::vector<Note>",
+      mainSpeed: 16200 / 45000,
+      prSpeed: 16200 / 40500,
+    },
+  ]);
+
+  const pushBack = { ...rows[0], id: "alloc/push-back-flat/100000" };
+  const oldRunSummary = summarizeComparison([...rows, pushBack], { scanNs: 16200 });
+  assert.deepEqual(oldRunSummary.stdComparisons, summary.stdComparisons);
 
   assert.doesNotMatch(renderTimeChangesSvg(summary, "main"), /std::vector/);
   assert.match(renderMemoryChangesSvg(summary, "main"), /less memory/);
@@ -177,5 +190,6 @@ test("comparison summary computes same-host std::vector speed ratios and renders
   });
   assert.match(md, /\[!CAUTION\]/);
   assert.match(md, /\[!TIP\]/);
-  assert.match(md, /vs `std::vector<Note>` \(1×, same host\)/);
+  assert.ok(md.includes("| Operation | Storage | Reference | main | PR |"));
+  assert.ok(md.includes("| scan | paged | `std::vector<Note>` | 0.36× | 0.40× |"));
 });
