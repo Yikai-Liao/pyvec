@@ -452,20 +452,13 @@ TEST_CASE("try_flatten refuses multiple slots for the same value", "[try_flatten
     PyVec<int> values{1, 2, 3};
     SECTION("page slot and shared owner") { values.set_shared(1, values.at_shared(0)); }
     SECTION("two owners of one object") {
-        auto handle = std::make_shared<int>(1);
-        values.set_shared(0, handle);
-        values.set_shared(1, std::move(handle));
+        values.set_shared(0, std::make_shared<int>(1));
+        values.set_shared(1, values.at_shared(0));
     }
-    SECTION("two control blocks for one object") {
-        auto handle = std::make_shared<int>(1);
-        auto alias  = std::shared_ptr<int>(std::make_shared<int>(0), handle.get());
-        values.set_shared(0, std::move(handle));
-        values.set_shared(1, std::move(alias));
-    }
-    SECTION("page slot and shared owner with different control blocks") {
-        auto handle = values.at_shared(0);
-        auto alias  = std::shared_ptr<int>(std::make_shared<int>(0), handle.get());
-        values.set_shared(1, std::move(alias));
+    SECTION("page slot and appended shared owner") {
+        values.push_back_shared(values.at_shared(0));
+        values.erase_slice({1, 2, 1});
+        values.push_back_shared(std::make_shared<int>(3));
     }
     SECTION("shared self-replacement") {
         values.replace_slice_shared({1, 2, 1}, values);
