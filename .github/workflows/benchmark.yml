@@ -1,0 +1,165 @@
+name: PR Benchmarks
+
+on:
+  pull_request:
+    paths:
+      - 'include/**'
+      - 'bench/**'
+      - 'CMakeLists.txt'
+      - 'package.json'
+      - 'bun.lock'
+      - '.github/workflows/benchmark.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PUBLISH: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
+
+concurrency:
+  group: pr-bench-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      baseline: ${{ steps.build.outputs.baseline }}
+      head: ${{ steps.build.outputs.head }}
+      artifact: ${{ steps.artifact.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - uses: actions/cache@v5
+        with:
+          path: build/bench-cache/googlebenchmark-src
+          key: gbench-src-${{ hashFiles('bench/CMakeLists.txt') }}
+      - name: Build baseline and current timing + memory binaries
+        id: build
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          CXX: clang++
+        run: |
+          if [ -n "$PR_BASE" ]; then
+            baseline=$(git merge-base "$PR_BASE" HEAD)
+          else
+            baseline=$(git rev-parse HEAD~1)
+          fi
+          head=$(git rev-parse HEAD)
+          echo "baseline=$baseline" >> "$GITHUB_OUTPUT"
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+          bun run bench pr prepare "$baseline" --plan pr --out bench/results/prepared
+      - name: Retain preparation log
+        if: always()
+        run: |
+          if [ -f bench/results/prepared.log ]; then
+            mkdir -p bench/results/prepared
+            cp bench/results/prepared.log bench/results/prepared/preparation.log
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        id: artifact
+        with:
+          name: prepared-revisions-${{ github.run_attempt }}
+          path: bench/results/prepared/
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: error
+
+  measure:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact }}
+          merge-multiple: true
+          path: bench/results/prepared
+      - name: Measure paired cases and std::vector reference on one host
+        run: bun run bench pr measure bench/results/prepared --out bench/results/measurement
+      - name: Retain measurement log
+        if: always()
+        run: |
+          if [ -f bench/results/measurement.log ]; then
+            mkdir -p bench/results/measurement
+            cp bench/results/measurement.log bench/results/measurement/measurement.log
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: measurement-${{ needs.prepare.outputs.artifact }}
+          path: |
+            bench/results/measurement/
+            !bench/results/measurement/binaries/**
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: warn
+
+  report:
+    needs: [prepare, measure]
+    if: always() && !cancelled() && needs.prepare.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      checks: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/prepared
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          name: measurement-${{ needs.prepare.outputs.artifact }}
+          path: ${{ runner.temp }}/measurement
+      - name: Publish PR benchmark report and SVG charts
+        env:
+          GITHUB_TOKEN: ${{ env.PUBLISH == 'true' && github.token || '' }}
+          HASH: ${{ needs.prepare.outputs.head }}
+          BASE_HASH: ${{ needs.prepare.outputs.baseline }}
+          BASE_REF: ${{ github.event.pull_request.base.ref || 'main' }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          args=(
+            --prepared "$RUNNER_TEMP/prepared"
+            --measurement "$RUNNER_TEMP/measurement"
+            --hash "$HASH"
+            --base-hash "$BASE_HASH"
+            --base-ref "$BASE_REF"
+          )
+          if [ -n "$PR_NUMBER" ]; then
+            args+=(--pr "$PR_NUMBER")
+          fi
+          if [ "$PUBLISH" = "true" ]; then
+            args+=(--publish)
+          fi
+          bun run bench pr publish "${args[@]}"
