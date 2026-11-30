@@ -21,11 +21,9 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Build and test
-        run: |
-          cmake -S . -B build/ci -DCMAKE_BUILD_TYPE=Release -DPYVEC_BUILD_TESTS=ON
-          cmake --build build/ci --config Release --parallel 2
-          ctest --test-dir build/ci -C Release --output-on-failure
+      - run: cmake -S . -B build/ci -DCMAKE_BUILD_TYPE=Release -DPYVEC_BUILD_TESTS=ON
+      - run: cmake --build build/ci --config Release --parallel 2
+      - run: ctest --test-dir build/ci -C Release --output-on-failure
       - name: Exercise CMake integration
         shell: bash
         run: |
