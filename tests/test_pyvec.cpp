@@ -119,6 +119,8 @@ TEST_CASE("shared span edits retain handles into flat elements") {
         std::span<const PyVec<Node>::handle_type> handles(&appended[0].child, 1);
         appended.extend_shared(handles);
     }
+    REQUIRE(appended.size() == 2);
+    REQUIRE(appended[0].value == 1);
     appended.erase(0);
     auto appended_child = append_owner.lock();
     REQUIRE(appended_child);
@@ -136,6 +138,7 @@ TEST_CASE("shared span edits retain handles into flat elements") {
         std::span<const PyVec<Node>::handle_type> handles(&replaced[0].child, 1);
         replaced.replace_slice_shared({0, 1, 1}, handles);
     }
+    REQUIRE(replaced.size() == 1);
     auto replaced_child = replace_owner.lock();
     REQUIRE(replaced_child);
     auto replacement = replaced.share(0);
