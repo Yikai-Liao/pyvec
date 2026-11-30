@@ -168,18 +168,13 @@ export function renderMemoryChangesSvg(summary: ComparisonSummary, baseLabel: st
   });
 }
 
-/** Shared one-line same-host `std::vector<Note>` anchor summary. */
+/** Shared one-line same-host `std::vector<Note>` reference summary. */
 export function renderAnchorLine(summary: ComparisonSummary): string | null {
-  if (!summary.anchors.length) return null;
+  if (!summary.relativeToStdVector.length) return null;
   const rel = summary.relativeToStdVector
     .map(({ label, speed }) => `${label} **${formatRatio(speed)}**`)
     .join(" · ");
-  const drift = summary.anchors
-    .map((a) => `\`${a.id.split("/")[1]}\` ${formatChange(a.ratio - 1)}`)
-    .join(", ");
-  return rel
-    ? `**vs \`std::vector<Note>\` (1×, same host)**: ${rel} *(anchor A/B: ${drift})*`
-    : `**\`std::vector<Note>\` anchor A/B**: ${drift}`;
+  return `**vs \`std::vector<Note>\` (1×, same host)**: ${rel}`;
 }
 
 /** Shared Markdown detail table for local and PR reports. */
@@ -205,7 +200,7 @@ export async function renderLocalReport(directory: string, input?: LocalRun) {
     input ?? (JSON.parse(await readFile(join(directory, "local.json"), "utf8")) as LocalRun);
   if (run.schema !== 1) throw new Error("Unsupported local result schema");
 
-  const summary = summarizeComparison(summarizeLocal(run));
+  const summary = summarizeComparison(summarizeLocal(run), run.stdVectorNs);
   const ratios = summary.rows.flatMap((s) => [s.low, s.high]);
   const reach = 2 ** Math.ceil(Math.log2(Math.max(1.5, ...ratios.map((v) => Math.max(v, 1 / v)))));
   const ticks = [];

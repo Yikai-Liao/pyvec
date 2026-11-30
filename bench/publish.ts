@@ -8,7 +8,6 @@ import {
   formatBytes,
   hasMemoryImprovement,
   hasMemoryRegression,
-  isAnchorCase,
   type LocalRun,
   readPrepared,
   summarizeComparison,
@@ -57,7 +56,7 @@ export async function readValidatedMeasurement(options: {
     JSON.stringify(run.builds) !== JSON.stringify(ref.builds)
   )
     throw new Error("Measurement artifact does not match this run's prepared revision pair");
-  return summarizeComparison(summarizeLocal(run));
+  return summarizeComparison(summarizeLocal(run), run.stdVectorNs);
 }
 
 async function publishImages(options: {
@@ -145,8 +144,7 @@ export function renderPrMarkdown(options: {
   const { summary, hash, baseHash, baseRef, runUrl } = options;
   const changed = summary.rows.filter(
     (row) =>
-      !isAnchorCase(row.id) &&
-      (row.verdict !== "within noise" || hasMemoryRegression(row) || hasMemoryImprovement(row)),
+      row.verdict !== "within noise" || hasMemoryRegression(row) || hasMemoryImprovement(row),
   );
   const out = [`### Benchmarks · ${summary.headline}`];
   const anchorLine = renderAnchorLine(summary);

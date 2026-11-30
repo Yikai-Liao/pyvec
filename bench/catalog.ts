@@ -24,7 +24,12 @@ export const GROUPS = {
   reorder: { title: "SLOT REORDERING", order: 3 },
   mutate: { title: "MUTATION & CHURN", order: 4 },
   memory: { title: "MEMORY & RECLAMATION", order: 5 },
-  anchor: { title: "STD::VECTOR BASELINE", order: 6 },
+} as const;
+
+/** Existing baseline cases measured once on the current binary for same-host relative speed. */
+export const STD_VECTOR_REFS = {
+  scan: "baseline/scan-note/std-vector/100000",
+  sort: "baseline/sort-note/std-vector/100000",
 } as const;
 
 export type GroupId = keyof typeof GROUPS;
@@ -151,20 +156,6 @@ export const PR_CASES: readonly CaseEntry[] = [
     detail: "25,000 of 100,000 kept",
     budget: "medium",
   },
-  {
-    id: "anchor/std-vector-scan/100000",
-    group: "anchor",
-    label: "std::vector<Note> scan",
-    detail: "100,000 Notes (baseline anchor)",
-    budget: "fast",
-  },
-  {
-    id: "anchor/std-vector-sort/100000",
-    group: "anchor",
-    label: "std::vector<Note> sort",
-    detail: "100,000 Notes (baseline anchor)",
-    budget: "slow",
-  },
 ];
 
 export const PR_PRESETS: Record<"smoke" | "local" | "pr", readonly string[]> = {
@@ -175,7 +166,6 @@ export const PR_PRESETS: Record<"smoke" | "local" | "pr", readonly string[]> = {
     "reorder/sort-paged-note/100000",
     "memory/footprint-paged/100000",
     "memory/reclaim-slice/100000",
-    "anchor/std-vector-scan/100000",
   ],
   local: [
     "scan/flat/100000",
@@ -188,8 +178,6 @@ export const PR_PRESETS: Record<"smoke" | "local" | "pr", readonly string[]> = {
     "mutate/erase-if-paged/100000",
     "memory/footprint-paged/100000",
     "memory/reclaim-slice/100000",
-    "anchor/std-vector-scan/100000",
-    "anchor/std-vector-sort/100000",
   ],
   pr: PR_CASES.map((c) => c.id),
 };

@@ -3,12 +3,13 @@
 import { chmod, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { arch, cpus, platform, release } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
-import { caseSampling, resolveBaselineCases, WORKLOADS } from "./catalog.ts";
+import { caseSampling, resolveBaselineCases, STD_VECTOR_REFS, WORKLOADS } from "./catalog.ts";
 import { assertCasesExist, runBenchmarkBatch, runMemoryPass, runSingleSample } from "./gbench.ts";
 import {
   type BaselineRun,
   type HostInfo,
   type LocalRun,
+  median,
   type PreparedPair,
   type RevisionPair,
   readPrepared,
@@ -92,6 +93,21 @@ async function executePairedRun(options: {
     run.samples[id] = pairs;
     await save();
   }
+
+  diagnostic("Measuring same-host std::vector<Note> reference (current binary once)");
+  const refBatch = await runBenchmarkBatch({
+    binary: binaries.current.timing,
+    ids: [STD_VECTOR_REFS.scan, STD_VECTOR_REFS.sort],
+    repetitions: 5,
+    warmupSeconds: 0.02,
+    minTimeSeconds: 0.02,
+    cpu,
+  });
+  run.stdVectorNs = {
+    scanNs: median(refBatch.samples[STD_VECTOR_REFS.scan]),
+    sortNs: median(refBatch.samples[STD_VECTOR_REFS.sort]),
+  };
+  await save();
 
   summarizeLocal(run);
   return renderLocalReport(out, run);

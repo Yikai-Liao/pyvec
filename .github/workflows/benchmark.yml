@@ -93,7 +93,7 @@ jobs:
           artifact-ids: ${{ needs.prepare.outputs.artifact }}
           merge-multiple: true
           path: bench/results/prepared
-      - name: Measure all paired cases and std::vector anchors on one host
+      - name: Measure paired cases and std::vector reference on one host
         run: bun run bench pr measure bench/results/prepared --out bench/results/measurement
       - name: Retain measurement log
         if: always()

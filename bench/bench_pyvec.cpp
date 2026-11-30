@@ -477,19 +477,6 @@ void register_all_benchmarks() {
         });
     });
 
-    add("anchor/std-vector-scan/100000", [=](benchmark::State& s) {
-        bench_scan(s, 100'000, [](const auto& v) { return std::vector<Note>(v); }, note_time);
-    });
-    add("anchor/std-vector-sort/100000", [=](benchmark::State& s) {
-        const auto base = make_notes(100'000);
-        bench_mutate(
-            s,
-            base.size(),
-            [&] { return base; },
-            [=](auto& seq) { std::stable_sort(seq.begin(), seq.end(), note_less); }
-        );
-    });
-
     // --- Local container baseline comparisons ---
     add("baseline/scan-note/std-vector/100000", [=](benchmark::State& s) {
         bench_scan(s, 100'000, [](const auto& v) { return std::vector<Note>(v); }, note_time);

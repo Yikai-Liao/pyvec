@@ -58,7 +58,7 @@ test("parseCpuList accepts single CPUs and ranges while rejecting inverted or ma
 
 test("catalog presets resolve expected PR and baseline cases", () => {
   assert.equal(resolvePrCases({ preset: "pr" }).length, PR_CASES.length);
-  assert.ok(resolvePrCases({ preset: "smoke" }).includes("anchor/std-vector-scan/100000"));
+  assert.ok(resolvePrCases({ preset: "smoke" }).includes("scan/flat/100000"));
   assert.ok(resolveBaselineCases().includes("baseline/scan-note/std-vector/100000"));
 });
 
@@ -102,7 +102,7 @@ test("memory verdict respects percentage threshold and byte floor", () => {
   assert.equal(classifyMemoryDelta(1_000_000, 1_010_000, 4096).verdict, "unchanged");
 });
 
-test("comparison summary excludes anchor drift from pyvec verdicts and renders SVGs + Markdown", () => {
+test("comparison summary computes same-host std::vector speed ratios and renders SVGs + Markdown", () => {
   const rows: LocalSummary[] = [
     {
       id: "scan/paged/100000",
@@ -150,38 +150,14 @@ test("comparison summary excludes anchor drift from pyvec verdicts and renders S
         allocVerdict: "unchanged",
       },
     },
-    {
-      id: "anchor/std-vector-scan/100000",
-      ratio: 1.08,
-      low: 1.06,
-      high: 1.1,
-      verdict: "slower",
-      baselineMedianNs: 15000,
-      currentMedianNs: 16200,
-      memory: {
-        baselinePeakBytes: 1_200_000,
-        currentPeakBytes: 1_200_000,
-        peakRatio: 1,
-        peakVerdict: "unchanged",
-        baselineRetainedBytes: 1_200_000,
-        currentRetainedBytes: 1_200_000,
-        retainedRatio: 1,
-        retainedVerdict: "unchanged",
-        baselineAllocCount: 1,
-        currentAllocCount: 1,
-        allocDelta: 0,
-        allocVerdict: "unchanged",
-      },
-    },
   ];
-  const summary = summarizeComparison(rows);
+  const summary = summarizeComparison(rows, { scanNs: 16200 });
   assert.equal(summary.faster.length, 1);
   assert.equal(summary.memHigher.length, 1);
   assert.equal(summary.regressions, 1);
-  assert.equal(summary.anchors.length, 1);
   assert.ok(Math.abs(summary.relativeToStdVector[0].speed - 16200 / 40500) < 1e-9);
 
-  assert.match(renderTimeChangesSvg(summary, "main"), /STD::VECTOR BASELINE/);
+  assert.doesNotMatch(renderTimeChangesSvg(summary, "main"), /std::vector/);
   assert.match(renderMemoryChangesSvg(summary, "main"), /less memory/);
 
   const md = renderPrMarkdown({

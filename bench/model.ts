@@ -94,11 +94,17 @@ export interface HostInfo {
   aslr: "disabled" | "uncontrolled";
 }
 
+export interface StdVectorRefs {
+  scanNs?: number;
+  sortNs?: number;
+}
+
 export interface LocalRun extends RevisionPair {
   kind: "revision-run";
   samples: Record<string, { baseline: number; current: number }[]>;
   sampleCounts: Record<string, number>;
   memory: Record<string, { baseline: MemoryObservation; current: MemoryObservation }>;
+  stdVectorNs?: StdVectorRefs;
   host: HostInfo;
 }
 
@@ -158,8 +164,6 @@ export function classifyMemoryDelta(
   if (ratio < 1 - MEMORY_PCT_THRESHOLD) return { ratio, verdict: "lower" };
   return { ratio, verdict: "unchanged" };
 }
-
-export const isAnchorCase = (id: string) => id.startsWith("anchor/");
 
 export const hasMemoryRegression = (row: LocalSummary) =>
   row.memory.peakVerdict === "higher" ||
@@ -259,33 +263,28 @@ export function summarizeLocal(
 }
 
 /** Single authoritative aggregate of per-case timing and memory verdicts from one host run. */
-export function summarizeComparison(rows: LocalSummary[]) {
+export function summarizeComparison(rows: LocalSummary[], stdVectorNs?: StdVectorRefs) {
   if (!rows.length) throw new Error("Comparison summary requires at least one case");
   const ordered = rows.toSorted(
     (a, b) => caseSection(a.id).order - caseSection(b.id).order || a.id.localeCompare(b.id),
   );
   const bySection = [...Map.groupBy(ordered, (row) => caseSection(row.id).title)];
-  const subject = ordered.filter((r) => !isAnchorCase(r.id));
-  const anchors = ordered.filter((r) => isAnchorCase(r.id));
-  const metricRows = subject.length ? subject : ordered;
-  const slower = subject.filter((r) => r.verdict === "slower").sort((a, b) => b.ratio - a.ratio);
-  const faster = subject.filter((r) => r.verdict === "faster").sort((a, b) => a.ratio - b.ratio);
-  const memHigher = subject.filter(hasMemoryRegression);
-  const memLower = subject.filter(hasMemoryImprovement);
-  const peakRatios = metricRows
+  const slower = ordered.filter((r) => r.verdict === "slower").sort((a, b) => b.ratio - a.ratio);
+  const faster = ordered.filter((r) => r.verdict === "faster").sort((a, b) => a.ratio - b.ratio);
+  const memHigher = ordered.filter(hasMemoryRegression);
+  const memLower = ordered.filter(hasMemoryImprovement);
+  const peakRatios = ordered
     .map((r) => r.memory.peakRatio)
     .filter((v): v is number => v !== null && v > 0);
-  const retainedRatios = metricRows
+  const retainedRatios = ordered
     .map((r) => r.memory.retainedRatio)
     .filter((v): v is number => v !== null && v > 0);
 
   const byId = new Map(ordered.map((r) => [r.id, r]));
-  const scanAnchor = byId.get("anchor/std-vector-scan/100000");
-  const sortAnchor = byId.get("anchor/std-vector-sort/100000");
-  const speedVs = (targetId: string, anchor: LocalSummary | undefined, label: string) => {
+  const speedVs = (targetId: string, refNs: number | undefined, label: string) => {
     const target = byId.get(targetId);
-    if (!anchor || !target || target.currentMedianNs <= 0) return [];
-    return [{ label, speed: anchor.currentMedianNs / target.currentMedianNs }];
+    if (!refNs || refNs <= 0 || !target || target.currentMedianNs <= 0) return [];
+    return [{ label, speed: refNs / target.currentMedianNs }];
   };
 
   const parts = [
@@ -297,20 +296,19 @@ export function summarizeComparison(rows: LocalSummary[]) {
   return {
     rows: ordered,
     bySection,
-    anchors,
     slower,
     faster,
     memHigher,
     memLower,
     regressions: slower.length + memHigher.length,
-    timeGeomean: geomean(metricRows.map((r) => r.ratio)),
+    timeGeomean: geomean(ordered.map((r) => r.ratio)),
     peakGeomean: peakRatios.length ? geomean(peakRatios) : 1,
     retainedGeomean: retainedRatios.length ? geomean(retainedRatios) : 1,
     relativeToStdVector: [
-      ...speedVs("scan/flat/100000", scanAnchor, "scan flat"),
-      ...speedVs("scan/paged/100000", scanAnchor, "scan paged"),
-      ...speedVs("scan/indirect-shuffled/100000", scanAnchor, "scan indirect"),
-      ...speedVs("reorder/sort-paged-note/100000", sortAnchor, "sort paged"),
+      ...speedVs("scan/flat/100000", stdVectorNs?.scanNs, "scan flat"),
+      ...speedVs("scan/paged/100000", stdVectorNs?.scanNs, "scan paged"),
+      ...speedVs("scan/indirect-shuffled/100000", stdVectorNs?.scanNs, "scan indirect"),
+      ...speedVs("reorder/sort-paged-note/100000", stdVectorNs?.sortNs, "sort paged"),
     ],
     headline: parts.join(", ") || "no regression alert",
   };
