@@ -1,424 +1,317 @@
-//
-// Created by lyk on 24-3-9.
-//
 #include <pyvec/pyvec.hpp>
-#include <list>
-#include <catch2/catch_test_macros.hpp>
-#include <iostream>
+
 #include <algorithm>
+#include <array>
+#include <cstddef>
+#include <iterator>
+#include <limits>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
 
-using std::nullopt;
-using pycontainer::slice;
+#include <catch2/catch_test_macros.hpp>
 
-TEST_CASE("pyvec basic editing", "[pyvec]") {
-    pycontainer::pyvec<int> v{1, 2, 3, 4, 5};
-    REQUIRE(v.size() == 5);
-    REQUIRE(v.capacity() >= 5);
-    REQUIRE(v.collect() == std::vector<int>{1, 2, 3, 4, 5});
+using pyvec::PyVec;
 
-    SECTION("constructors") {
-        std::vector<int>        tmp_vec{1, 2, 3, 4, 5};
-        pycontainer::pyvec<int> tmp1(tmp_vec.begin(), tmp_vec.end());
-        REQUIRE(tmp1.collect() == tmp_vec);
-        pycontainer::pyvec<int> tmp2(tmp1);
-        REQUIRE(tmp2.collect() == tmp_vec);
-        pycontainer::pyvec<int> tmp3(std::move(tmp2));
-        REQUIRE(tmp3.collect() == tmp_vec);
-        std::list<int>          tmp_list{1, 2, 3, 4, 5};
-        pycontainer::pyvec<int> tmp4(tmp_list.begin(), tmp_list.end());
-        REQUIRE(tmp4.collect() == tmp_vec);
-        pycontainer::pyvec<int> tmp5(tmp4.begin(), tmp4.end());
-        REQUIRE(tmp5.collect() == tmp_vec);
+namespace {
 
-        pycontainer::pyvec<int> tmp6{std::move(tmp5)};
-        REQUIRE(tmp6.collect() == tmp_vec);
+struct ThrowOnCopy {
+    int        value;
+    const int* rejected = nullptr;
 
-        std::vector<int>        tmp_vec2{tmp_vec};
-        pycontainer::pyvec<int> tmp8(std::move(tmp_vec2));
-        REQUIRE(tmp8.collect() == tmp_vec);
-
-        // rbegin, rend
-        pycontainer::pyvec<int> tmp9(tmp8.rbegin(), tmp8.rend());
-        REQUIRE(tmp9.collect() == std::vector<int>{5, 4, 3, 2, 1});
-
-        pycontainer::pyvec<int> tmp10{};
-        REQUIRE(tmp10.collect().empty());
+    explicit ThrowOnCopy(int v, const int* reject = nullptr) : value(v), rejected(reject) {}
+    ThrowOnCopy(const ThrowOnCopy& other) : value(other.value), rejected(other.rejected) {
+        if (rejected && *rejected == value) { throw std::runtime_error("copy failed"); }
     }
+};
 
-    SECTION("push_back and emplace_back") {
-        v.push_back(6);
-        REQUIRE(v.size() == 6);
-        REQUIRE(v.back() == 6);
+}   // namespace
 
-        v.emplace_back(7);
-        REQUIRE(v.size() == 7);
-        REQUIRE(v.back() == 7);
+TEST_CASE("adopt transfers the vector and deep copies detach aliases") {
+    std::vector<int> input{1, 2, 3};
+    auto*            address = input.data();
+    auto             notes   = PyVec<int>::adopt(std::move(input));
+    REQUIRE(notes.is_flat());
+    REQUIRE(notes.flat_data() == address);
+    notes.extend({notes.flat_data(), notes.size()});
+    REQUIRE(notes.is_flat());
+    REQUIRE(std::vector<int>(notes.begin(), notes.end()) == std::vector<int>{1, 2, 3, 1, 2, 3});
 
-        pycontainer::pyvec<int> tmp{};
-        tmp.push_back(1);
-        tmp.emplace_back(2);
-        REQUIRE(tmp.collect() == std::vector<int>{1, 2});
-    }
-
-    SECTION("insert and emplace") {
-        auto iter = v.emplace(v.begin() + 2, 6);
-        REQUIRE(*iter == 6);
-        REQUIRE(v.collect() == std::vector<int>{1, 2, 6, 3, 4, 5});
-        iter = v.insert(v.begin() + 3, 7);
-        REQUIRE(*iter == 7);
-        REQUIRE(v.collect() == std::vector<int>{1, 2, 6, 7, 3, 4, 5});
-        iter = v.insert(v.begin() + 4, 3, 8);
-        REQUIRE(*iter == 8);
-        REQUIRE(v.collect() == std::vector<int>{1, 2, 6, 7, 8, 8, 8, 3, 4, 5});
-        iter = v.insert(v.begin() + 5, {9, 10, 11});
-        REQUIRE(*iter == 9);
-        REQUIRE(v.collect() == std::vector<int>{1, 2, 6, 7, 8, 9, 10, 11, 8, 8, 3, 4, 5});
-        {
-            std::vector<int> tmp{12, 13, 14};
-            iter = v.insert(v.begin() + 6, tmp.begin(), tmp.end());
-            REQUIRE(*iter == 12);
-            REQUIRE(
-                v.collect() == std::vector<int>{1, 2, 6, 7, 8, 9, 12, 13, 14, 10, 11, 8, 8, 3, 4, 5}
-            );
-        }
-        {
-            std::list<int> tmp{15, 16, 17};
-            iter = v.insert(v.begin() + 7, tmp.begin(), tmp.end());
-            REQUIRE(*iter == 15);
-            REQUIRE(
-                v.collect()
-                == std::vector<int>{1, 2, 6, 7, 8, 9, 12, 15, 16, 17, 13, 14, 10, 11, 8, 8, 3, 4, 5}
-            );
-        }
-    }
-
-    SECTION("swap") {
-        pycontainer::pyvec<int> tmp{1, 2, 3, -1};
-        v.swap(tmp);
-        REQUIRE(v.collect() == std::vector<int>{1, 2, 3, -1});
-        REQUIRE(tmp.collect() == std::vector<int>{1, 2, 3, 4, 5});
-    }
-
-    SECTION("erase and pop_back") {
-        auto it = v.erase(v.begin() + 2);
-        REQUIRE(*it == 4);
-        REQUIRE(v.collect() == std::vector<int>{1, 2, 4, 5});
-        it = v.erase(v.begin() + 1, v.begin() + 3);
-        REQUIRE(*it == 5);
-        REQUIRE(v.collect() == std::vector<int>{1, 5});
-        v.pop_back();
-        REQUIRE(v.collect() == std::vector<int>{1});
-    }
-
-    SECTION("assign") {
-        v.assign(3, 6);
-        REQUIRE(v.collect() == std::vector<int>{6, 6, 6});
-        v.assign({1, 2, 3, 4, 5});
-        REQUIRE(v.collect() == std::vector<int>{1, 2, 3, 4, 5});
-        pycontainer::pyvec<int> tmp{6, 6, 6};
-        v.assign(tmp.begin(), tmp.end());
-        REQUIRE(v.collect() == std::vector<int>{6, 6, 6});
-
-        tmp.assign(5, 2);
-        v = tmp;
-        REQUIRE(v.collect() == std::vector<int>{2, 2, 2, 2, 2});
-        tmp.assign(6, 1);
-        v = std::move(tmp);
-        REQUIRE(v.collect() == std::vector<int>{1, 1, 1, 1, 1, 1});
-        v = {1, 2, 3, 4, 5};
-        REQUIRE(v.collect() == std::vector<int>{1, 2, 3, 4, 5});
-
-        std::vector<int> data(1000, 1);
-        v.assign(data.begin(), data.end());
-        REQUIRE(v.collect() == data);
-
-        v.assign(v.begin(), v.end());
-        REQUIRE(v.collect() == data);
-
-        pycontainer::pyvec<int> v2;
-        v2.assign(v.begin(), v.end());
-        REQUIRE(v2.collect() == data);
-        v2.assign(2, 2);
-        REQUIRE(v2.collect() == std::vector<int>(2, 2));
-    }
+    auto shared = notes.share(0);
+    notes.set_shared(1, shared);
+    auto shallow = notes.shallow_copy();
+    auto deep    = notes;
+    *shared      = 7;
+    REQUIRE_FALSE(notes.is_flat());
+    REQUIRE(notes.flat_data() == nullptr);
+    REQUIRE(shallow.share(0) == shallow.share(1));
+    REQUIRE(shallow.share(1) == shared);
+    REQUIRE(deep.is_flat());
+    REQUIRE(deep[0] == 1);
+    REQUIRE(deep[1] == 1);
+    deep[0] = 9;
+    REQUIRE(deep[1] == 1);
 }
 
-TEST_CASE("pyvec basic access", "[pyvec]") {
-    pycontainer::pyvec<int> v{1, 2, 3, 4, 5};
-    REQUIRE(v.front() == 1);
-    REQUIRE(v.back() == 5);
-    REQUIRE(*v.begin() == 1);
-    REQUIRE(*(v.end() - 1) == 5);
-    REQUIRE(*v.rbegin() == 5);
-    REQUIRE(*(v.rend() - 1) == 1);
-    REQUIRE(**v.pbegin() == 1);
-    REQUIRE(**(v.pend() - 1) == 5);
-    REQUIRE(**v.rpbegin() == 5);
-    REQUIRE(**(v.rpend() - 1) == 1);
-    REQUIRE(**(v.sbegin() + 2) == 3);
-    REQUIRE(**(v.send() - 1) == 5);
-    REQUIRE(v[2] == 3);
-    REQUIRE(v.at(2) == 3);
-    REQUIRE(v[2] == 3);
-    REQUIRE_THROWS(v.at(5));
-    REQUIRE_THROWS(v.getitem(10));
-    auto d2 = v.getitem(2);
-    REQUIRE(d2.use_count() == 2);
-    {
-        auto d3 = v.getitem(3);
-        REQUIRE(d3.use_count() == 3);
-        REQUIRE(d2.use_count() == 3);
-    }
-    REQUIRE(d2.use_count() == 2);
-    {
-        auto v2 = v.getitem({1, 4, 1});
-        REQUIRE(d2.use_count() == 3);
-    }
-    REQUIRE(d2.use_count() == 2);
-    {
-        auto v2 = v.deepcopy();
-        REQUIRE(d2.use_count() == 2);
-        auto v3 = v.copy();
-        REQUIRE(d2.use_count() == 3);
-        auto d3 = v2.getitem(2);
-        REQUIRE(d3.use_count() == 2);
-        REQUIRE(d2.use_count() == 3);
-        auto d4 = v3.getitem(2);
-        REQUIRE(d4.use_count() == 4);
-        REQUIRE(d3.use_count() == 2);
-        REQUIRE(d2.use_count() == 4);
-    }
-    REQUIRE(d2.use_count() == 2);
-    {
-        pycontainer::pyvec<int> tmp_v{};
-        v.swap(tmp_v);
-        REQUIRE(d2.use_count() == 2);
-        REQUIRE(d2.use_count() == 2);
-    }
-    REQUIRE(d2.use_count() == 1);
+TEST_CASE("value and shared iterators are random access") {
+    static_assert(std::random_access_iterator<PyVec<int>::iterator>);
+    static_assert(std::random_access_iterator<PyVec<int>::const_iterator>);
+    static_assert(std::random_access_iterator<PyVec<int>::shared_iterator>);
+
+    auto                       notes = PyVec<int>::adopt({1, 2, 3});
+    PyVec<int>::const_iterator first = notes.begin();
+    REQUIRE(notes.cend() - first == 3);
+    REQUIRE(first[2] == 3);
+    REQUIRE(notes.share_end() - notes.share_begin() == 3);
+    REQUIRE(notes.share_begin()[1] == notes.share(1));
+
+    auto text = PyVec<std::string>::adopt({"first", "second"});
+    REQUIRE(std::make_reverse_iterator(text.cend())->size() == 6);
+    std::make_reverse_iterator(text.end())->append("!");
+    REQUIRE(text.back() == "second!");
+    REQUIRE(std::make_reverse_iterator(text.share_end())->size() == 7);
 }
 
-TEST_CASE("comparison operators", "[pyvec]") {
-    pycontainer::pyvec<int> v1{1, 2, 3, 4, 5};
-    pycontainer::pyvec<int> v2{1, 2, 3, 4, 5};
-    pycontainer::pyvec<int> v3{1, 2, 3, 4, 6};
-    pycontainer::pyvec<int> v4{1, 2, 3, 4};
-    pycontainer::pyvec<int> v5{1, 2, 3, 4, 5, 6};
-
-    REQUIRE(v1 == v2);
-    // !=
-    REQUIRE(v1 != v3);
-    REQUIRE(v1 != v4);
-    REQUIRE(v1 != v5);
-
-    // <
-    REQUIRE(v1 < v3);
-    REQUIRE(v1 < v5);
-
-    // >
-    REQUIRE(v3 > v1);
-    REQUIRE(v5 > v1);
-
-    // <=
-    REQUIRE(v1 <= v2);
-    REQUIRE(v1 <= v1);
-    REQUIRE(v1 <= v3);
-    REQUIRE(v1 <= v5);
-
-    // >=
-    REQUIRE(v2 >= v1);
-    REQUIRE(v1 >= v1);
-    REQUIRE(v3 >= v1);
-    REQUIRE(v5 >= v1);
+TEST_CASE("shared slices retain touched pages and no unrelated page") {
+    auto                     notes     = PyVec<int>::adopt(std::vector<int>(1024, 13));
+    const std::weak_ptr<int> untouched = notes.share(900);
+    const std::weak_ptr<int> touched   = notes.share(5);
+    auto                     slice     = notes.slice_shared({5, 1, 1});
+    notes.clear();
+    REQUIRE(untouched.expired());
+    REQUIRE_FALSE(touched.expired());
+    REQUIRE(slice.front() == 13);
+    slice.clear();
+    REQUIRE(touched.expired());
 }
 
-TEST_CASE("memory stability", "[pyvec]") {
-    pycontainer::pyvec<int> v{1, 2, 3, 4, 5};
-    std::vector<int*>       ptrs(5);
-    for (int i = 0; i < 5; ++i) { ptrs[i] = &v[i]; }
-    SECTION("append & remove") {
-        for (int i = 0; i < 100; ++i) {
-            v.push_back(i);
-            v.emplace_back(i);
-        }
-        for (int i = 0; i < 5; ++i) { REQUIRE(ptrs[i] == &v[i]); }
-        for (int i = 0; i < 50; ++i) { v.pop_back(); }
-        for (int i = 0; i < 5; ++i) { REQUIRE(ptrs[i] == &v[i]); }
-        for (int i = 0; i < 20; ++i) { v.erase(v.end() - 1); }
-        for (int i = 0; i < 5; ++i) { REQUIRE(ptrs[i] == &v[i]); }
-    }
+TEST_CASE("shared handles point to live objects after their list releases storage") {
+    auto text        = PyVec<std::string>::adopt({"stable string", "another string"});
+    auto text_handle = text.share(0);
+    REQUIRE(text_handle.get() == std::addressof(text[0]));
+    REQUIRE(text_handle->size() == 13);
+    text.clear();
+    REQUIRE(text_handle->substr(7) == "string");
 
-    SECTION("capacity") {
-        v.reserve(1000);
-        for (int i = 0; i < 5; ++i) {
-            REQUIRE(*ptrs[i] == i + 1);
-            REQUIRE(ptrs[i] == &v[i]);
-        }
-        v.shrink_to_fit();
-        for (int i = 0; i < 5; ++i) {
-            REQUIRE(*ptrs[i] == i + 1);
-            REQUIRE(ptrs[i] == &v[i]);
-        }
-        v.resize(1000);
-        for (int i = 0; i < 5; ++i) {
-            REQUIRE(*ptrs[i] == i + 1);
-            REQUIRE(ptrs[i] == &v[i]);
-        }
-        v.resize(2);
-        for (int i = 0; i < 2; ++i) {
-            REQUIRE(*ptrs[i] == i + 1);
-            REQUIRE(ptrs[i] == &v[i]);
-        }
-    }
-
-    SECTION("sort") {
-        auto slice = v.getitem({0, 5, 1});
-
-        std::sort(v.pbegin(), v.pend(), [](const int* a, const int* b) { return *a > *b; });
-        REQUIRE(v.collect() == std::vector<int>{5, 4, 3, 2, 1});
-        REQUIRE(
-            slice.collect() == std::vector<int>{1, 2, 3, 4, 5}
-        );   // sort using piter does not affect slice
-
-        std::sort(v.pbegin(), v.pend(), [](const int* a, const int* b) { return *a < *b; });
-        REQUIRE(v.collect() == std::vector<int>{1, 2, 3, 4, 5});
-        REQUIRE(
-            slice.collect() == std::vector<int>{1, 2, 3, 4, 5}
-        );   // sort using piter does not affect slice
-
-        std::sort(v.begin(), v.end(), [](int a, int b) { return a > b; });
-        REQUIRE(v.collect() == std::vector<int>{5, 4, 3, 2, 1});
-        REQUIRE(
-            slice.collect() == std::vector<int>{5, 4, 3, 2, 1}
-        );   // sort using iter does affect slice
-
-        v.sort([](const auto& a) -> const auto& { return a; }, false);
-        REQUIRE(v.collect() == std::vector<int>{1, 2, 3, 4, 5});
-        REQUIRE(
-            slice.collect() == std::vector<int>{5, 4, 3, 2, 1}
-        );   // member function sort does not affect slice
-
-        v.sort(true);
-        REQUIRE(v.collect() == std::vector<int>{5, 4, 3, 2, 1});
-        REQUIRE(
-            slice.collect() == std::vector<int>{5, 4, 3, 2, 1}
-        );   // member function sort does not affect slice
-    }
+    std::vector<std::unique_ptr<int>> values;
+    for (int i = 0; i < 300; ++i) { values.push_back(std::make_unique<int>(i)); }
+    auto move_only   = PyVec<std::unique_ptr<int>>::adopt(std::move(values));
+    auto cell_handle = move_only.share(257);
+    REQUIRE(cell_handle.get() == std::addressof(move_only[257]));
+    move_only.clear();
+    REQUIRE(**cell_handle == 257);
 }
 
-TEST_CASE("python interface") {
-    pycontainer::pyvec<int> v{1, 2, 3, 4, 5};
+TEST_CASE("shared span edits retain handles into flat elements") {
+    struct Node {
+        int                   value;
+        std::shared_ptr<Node> child;
+    };
 
-    SECTION("member functions") {
-        REQUIRE(v.index(3) == 2);
-        REQUIRE(v.index(3, 2) == 2);
-        REQUIRE_THROWS(v.index(3, 3));
-        REQUIRE_THROWS(v.index(6));
-        REQUIRE(v.contains(3));
-        REQUIRE(v.contains(6) == false);
-        REQUIRE(v.count(3) == 1);
-        REQUIRE(v.count(6) == 0);
-        REQUIRE(v.is_sorted());
-        REQUIRE(!v.is_sorted(true));
-        REQUIRE(!v.is_sorted([](int a) { return -a; }, false));
-        REQUIRE(v.is_sorted([](int a) { return -a; }, true));
-
-        auto v2 = v.deepcopy();
-        v2.reverse();
-        REQUIRE(v2.collect() == std::vector<int>{5, 4, 3, 2, 1});
-        v2.filter([](int a) { return a % 2 == 0; });
-        REQUIRE(v2.collect() == std::vector<int>{4, 2});
-        v2.clear();
-        REQUIRE(v2.collect().empty());
-        v2.append(1);
-        REQUIRE(v2.collect() == std::vector<int>{1});
-        v2.extend({2, 3, 4, 5});
-        REQUIRE(v2.collect() == std::vector<int>{1, 2, 3, 4, 5});
-        v2.append(3);
-        v2.remove(3);
-        REQUIRE(v2.collect() == std::vector<int>{1, 2, 4, 5, 3});
-
-        pycontainer::pyvec<int> tmp{};
-        tmp.extend(v2);
-        REQUIRE(tmp.collect() == std::vector<int>{1, 2, 4, 5, 3});
-        tmp.extend(v2);
-        REQUIRE(tmp.collect() == std::vector<int>{1, 2, 4, 5, 3, 1, 2, 4, 5, 3});
-        tmp.clear();
-        REQUIRE(tmp.collect().empty());
-        tmp.append(2);
-        REQUIRE(tmp.collect() == std::vector<int>{2});
-        tmp.clear();
-        tmp.extend({3, 4, 5});
-        REQUIRE(tmp.collect() == std::vector<int>{3, 4, 5});
-        tmp.extend({});
-        REQUIRE(tmp.collect() == std::vector<int>{3, 4, 5});
-        tmp.clear();
-        REQUIRE(tmp.collect().empty());
-        tmp.extend({});
-        REQUIRE(tmp.collect().empty());
+    std::weak_ptr<Node> append_owner;
+    PyVec<Node>         appended;
+    {
+        auto child   = std::make_shared<Node>(Node{7, {}});
+        append_owner = child;
+        appended.push_back(Node{1, child});
+        std::span<const PyVec<Node>::handle_type> handles(&appended[0].child, 1);
+        appended.extend_shared(handles);
     }
+    REQUIRE(appended.size() == 2);
+    REQUIRE(appended[0].value == 1);
+    appended.erase(0);
+    auto appended_child = append_owner.lock();
+    REQUIRE(appended_child);
+    auto appended_handle = appended.share(0);
+    REQUIRE(appended_handle == appended_child);
+    REQUIRE_FALSE(appended_handle.owner_before(appended_child));
+    REQUIRE_FALSE(appended_child.owner_before(appended_handle));
 
-    SECTION("magic methods") {
-        auto a = v.getitem(2);
-        REQUIRE(*a == 3);
-        auto s1 = v.getitem({1, 4, 1});
-        REQUIRE(s1.collect() == std::vector<int>{2, 3, 4});
-        auto s2 = v.getitem({1, 4, 2});
-        REQUIRE(s2.collect() == std::vector<int>{2, 4});
-        auto s3 = v.getitem({nullopt, nullopt, nullopt});
-        REQUIRE(s3.collect() == std::vector<int>{1, 2, 3, 4, 5});
-        auto s4 = v.getitem({nullopt, 4, nullopt});
-        REQUIRE(s4.collect() == std::vector<int>{1, 2, 3, 4});
-        auto s5 = v.getitem({1, nullopt, nullopt});
-        REQUIRE(s5.collect() == std::vector<int>{2, 3, 4, 5});
-        auto s6 = v.getitem({nullopt, -1, nullopt});
-        REQUIRE(s6.collect() == std::vector<int>{1, 2, 3, 4});
-        auto s7 = v.getitem({-3, -1, nullopt});
-        REQUIRE(s7.collect() == std::vector<int>{3, 4});
-        auto s8 = v.getitem({nullopt, nullopt, -1});
-        REQUIRE(s8.collect() == std::vector<int>{5, 4, 3, 2, 1});
-
-        // out of range slice
-        REQUIRE(v.getitem({10, 20, 1}).collect().empty());
-        REQUIRE(v.getitem({10, 20, -1}).collect().empty());
-        REQUIRE(v.getitem({-20, -10, 1}).collect().empty());
-        REQUIRE(v.getitem({-20, -10, -1}).collect().empty());
-        REQUIRE(v.getitem({1, 10, 2}).collect() == std::vector<int>{2, 4});
-        REQUIRE(v.getitem({1, 10, -2}).collect().empty());
-        REQUIRE(v.getitem({-10, 3, nullopt}).collect() == std::vector<int>{1, 2, 3});
-        REQUIRE(v.getitem({-1, 10, nullopt}).collect() == std::vector<int>{5});
-        REQUIRE(v.getitem({-1, -10, -1}).collect() == std::vector<int>{5, 4, 3, 2, 1});
-
-        v.setitem(2, std::make_shared<int>(6));
-        REQUIRE(v.collect() == std::vector<int>{1, 2, 6, 4, 5});
-
-        // if step is not 1, the size of the input vector should be the same as the size of the
-        // slice
-        v.setitem({0, 4, 2}, {10, 20});
-        REQUIRE(v.collect() == std::vector<int>{10, 2, 20, 4, 5});
-
-        // if step is 1, the size of the input vector should be the same as the size of the slice
-        v.setitem({0, 1, 1}, {10, 20, 30, 40});
-        REQUIRE(v.collect() == std::vector<int>{10, 20, 30, 40, 2, 20, 4, 5});
-
-        v.setitem({1, 1, 1}, {11, 12});
-        REQUIRE(v.collect() == std::vector<int>{10, 11, 12, 20, 30, 40, 2, 20, 4, 5});
-
-        v.setitem({-1, 0, -1}, {1, 2, 3, 4, 5, 6, 7, 8, 9});
-        REQUIRE(v.collect() == std::vector<int>{10, 9, 8, 7, 6, 5, 4, 3, 2, 1});
-
-        v.setitem({nullopt, nullopt, nullopt}, {1, 2, 3, 4, 5});
-        REQUIRE(v.collect() == std::vector<int>{1, 2, 3, 4, 5});
-
-        v.setitem({nullopt, nullopt, -1}, {1, 2, 3, 4, 5});
-        REQUIRE(v.collect() == std::vector<int>{5, 4, 3, 2, 1});
-
-        v.delitem(2);
-        REQUIRE(v.collect() == std::vector<int>{5, 4, 2, 1});
-
-        v.delitem({1, 3, nullopt});
-        REQUIRE(v.collect() == std::vector<int>{5, 1});
-        v.delitem({nullopt, nullopt, -1});
-        REQUIRE(v.collect().empty());
+    std::weak_ptr<Node> replace_owner;
+    PyVec<Node>         replaced;
+    {
+        auto child    = std::make_shared<Node>(Node{11, {}});
+        replace_owner = child;
+        replaced.push_back(Node{2, child});
+        std::span<const PyVec<Node>::handle_type> handles(&replaced[0].child, 1);
+        replaced.replace_slice_shared({0, 1, 1}, handles);
     }
+    REQUIRE(replaced.size() == 1);
+    auto replaced_child = replace_owner.lock();
+    REQUIRE(replaced_child);
+    auto replacement = replaced.share(0);
+    REQUIRE(replacement == replaced_child);
+    REQUIRE_FALSE(replacement.owner_before(replaced_child));
+    REQUIRE_FALSE(replaced_child.owner_before(replacement));
+}
+
+TEST_CASE("self insertion and cross-list handles release their owners") {
+    std::weak_ptr<int> first;
+    std::weak_ptr<int> second;
+    {
+        auto a = PyVec<int>::adopt({1});
+        auto b = PyVec<int>::adopt({2});
+        first  = a.share(0);
+        second = b.share(0);
+        a.push_back_shared(a.share(0));
+        b.push_back_shared(a.share(0));
+        a.insert_shared(0, b.share(0));
+        REQUIRE(a.share(1) == a.share(2));
+        REQUIRE(a.share(0) == b.share(0));
+        a.clear();
+        REQUIRE_FALSE(first.expired());
+    }
+    REQUIRE(first.expired());
+    REQUIRE(second.expired());
+}
+
+TEST_CASE("removal releases only the erased owner") {
+    auto       notes = PyVec<std::string>::adopt({"first", "second", "third"});
+    const auto first = notes.share(0);
+    const std::weak_ptr<std::string> second = notes.share(1);
+    notes.erase(1);
+    REQUIRE(second.expired());
+    REQUIRE(notes.pop(0) == first);
+    REQUIRE(notes.front() == "third");
+    auto                             external = std::make_shared<std::string>("external");
+    const std::weak_ptr<std::string> owner    = external;
+    notes.push_back_shared(std::move(external));
+    notes.erase(1);
+    REQUIRE(owner.expired());
+    notes.push_back("reused");
+    REQUIRE(notes.back() == "reused");
+}
+
+TEST_CASE("list operations reorder handles and preserve equal-key order") {
+    using Pair        = std::pair<int, int>;
+    auto       notes  = PyVec<Pair>::adopt({{2, 0}, {1, 1}, {2, 2}, {1, 3}});
+    const auto first  = notes.share(0);
+    const auto second = notes.share(1);
+    notes.sort([](const Pair& a, const Pair& b) { return a.first < b.first; });
+    REQUIRE(notes.share(0) == second);
+    REQUIRE(notes.share(2) == first);
+    REQUIRE(notes[3].second == 2);
+    notes.reverse();
+    REQUIRE(notes.share(1) == first);
+    notes.permute(std::array<std::size_t, 4>{1, 3, 0, 2});
+    REQUIRE(notes.share(0) == first);
+    REQUIRE(notes.share(1) == second);
+    notes.insert(1, {0, 5});
+    REQUIRE(notes[1] == Pair{0, 5});
+    REQUIRE(notes.erase_if([](const Pair& v) { return v.first == 1; }) == 2);
+    REQUIRE(notes.share(0) == first);
+    REQUIRE(
+        std::vector<Pair>(notes.begin(), notes.end()) == std::vector<Pair>{{2, 0}, {0, 5}, {2, 2}}
+    );
+    REQUIRE(second->second == 1);
+}
+
+TEST_CASE("slice edits support self alias, reversal and changing length") {
+    auto notes = PyVec<int>::adopt({0, 1, 2, 3, 4});
+    notes.replace_slice_shared({4, 5, -1}, notes);
+    REQUIRE(std::vector<int>(notes.begin(), notes.end()) == std::vector<int>{4, 3, 2, 1, 0});
+    notes.extend_shared(notes);
+    REQUIRE(notes.size() == 10);
+    REQUIRE(notes.share(0) == notes.share(5));
+    notes.erase_slice({8, 5, -2});
+    REQUIRE(std::vector<int>(notes.begin(), notes.end()) == std::vector<int>{3, 1, 4, 2, 0});
+    auto part = notes.slice_shared({1, 2, 2});
+    notes.replace_slice_shared({0, 4, 1}, part);
+    REQUIRE(std::vector<int>(notes.begin(), notes.end()) == std::vector<int>{1, 2, 0});
+    REQUIRE(part.share(0) == notes.share(0));
+}
+
+TEST_CASE("invalid arguments leave the original layout and values") {
+    auto  notes = PyVec<int>::adopt({2, 1, 3});
+    auto* data  = notes.flat_data();
+    REQUIRE_THROWS_AS(notes.share(3), std::out_of_range);
+    REQUIRE_THROWS_AS(notes.insert(4, 0), std::out_of_range);
+    REQUIRE_THROWS_AS(notes.push_back_shared(nullptr), std::invalid_argument);
+    REQUIRE_THROWS_AS(notes.erase_slice({0, 1, 0}), std::invalid_argument);
+    REQUIRE_THROWS_AS(
+        notes.erase_slice({1, 2, std::numeric_limits<std::ptrdiff_t>::min()}), std::out_of_range
+    );
+    REQUIRE_THROWS_AS(notes.replace_slice_shared({0, 2, 2}, notes), std::invalid_argument);
+    REQUIRE_THROWS_AS(notes.permute(std::array<std::size_t, 3>{0, 0, 1}), std::invalid_argument);
+    REQUIRE_THROWS_AS(
+        notes.sort([](int, int) -> bool { throw std::runtime_error("compare failed"); }),
+        std::runtime_error
+    );
+    REQUIRE_THROWS_AS(
+        notes.erase_if([](int) -> bool { throw std::runtime_error("predicate failed"); }),
+        std::runtime_error
+    );
+    REQUIRE(notes.flat_data() == data);
+    REQUIRE(notes.front() == 2);
+}
+
+TEST_CASE("failed relocation or copy does not publish a partial operation") {
+    int                reject = 0;
+    PyVec<ThrowOnCopy> source;
+    source.emplace_back(1, &reject);
+    source.emplace_back(2, &reject);
+    PyVec<ThrowOnCopy> destination;
+    destination.emplace_back(3, &reject);
+    const auto* source_data      = source.flat_data();
+    const auto* destination_data = destination.flat_data();
+    reject                       = 2;
+    REQUIRE_THROWS_AS(source.share(0), std::runtime_error);
+    REQUIRE_THROWS_AS(destination.extend_shared(source), std::runtime_error);
+    REQUIRE_THROWS_AS(destination.extend({source_data, source.size()}), std::runtime_error);
+    REQUIRE(source.flat_data() == source_data);
+    REQUIRE(destination.flat_data() == destination_data);
+    REQUIRE(source.size() == 2);
+    REQUIRE(destination.size() == 1);
+    REQUIRE(source[1].value == 2);
+    REQUIRE(destination[0].value == 3);
+}
+
+TEST_CASE("nothrow-movable values keep identity across mode upgrades") {
+    auto notes = PyVec<std::unique_ptr<int>>{};
+    notes.push_back(std::make_unique<int>(11));
+    auto copy = notes.shallow_copy();
+    auto pin  = notes.pop(0);
+    REQUIRE(pin == copy.share(0));
+    REQUIRE(**pin == 11);
+    REQUIRE(notes.empty());
+    REQUIRE_FALSE(notes.is_flat());
+    auto moved = std::move(copy);
+    REQUIRE(copy.empty());
+    REQUIRE(pin == moved.share(0));
+}
+
+TEST_CASE("flat extension reuses reserved storage for throwing copies") {
+    struct Counted {
+        int* copies;
+        int  value;
+
+        Counted(int& count, int id) : copies(&count), value(id) {}
+        Counted(const Counted& other) : copies(other.copies), value(other.value) {
+            ++*copies;
+            if (value < 0) { throw std::runtime_error("copy failed"); }
+        }
+    };
+
+    int            copies = 0;
+    PyVec<Counted> notes;
+    notes.reserve(8);
+    notes.emplace_back(copies, 1);
+    auto*            data = notes.flat_data();
+    const std::array batch{Counted(copies, 2), Counted(copies, 3)};
+    notes.extend(batch);
+    notes.extend({notes.flat_data(), 1});
+    REQUIRE(copies == 3);
+    REQUIRE(notes.flat_data() == data);
+    REQUIRE(notes.back().value == 1);
+    const std::array bad_batch{Counted(copies, 4), Counted(copies, 5), Counted(copies, -6)};
+    REQUIRE_THROWS_AS(notes.extend(bad_batch), std::runtime_error);
+    REQUIRE(copies == 6);
+    REQUIRE(notes.flat_data() == data);
+    REQUIRE(notes.size() == 4);
+    REQUIRE(notes[0].value == 1);
+    REQUIRE(notes[1].value == 2);
+    REQUIRE(notes[2].value == 3);
+    REQUIRE(notes[3].value == 1);
 }
