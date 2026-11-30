@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Contiguous-until-shared C++20 sequence with stable owning handles.</strong><br>
-  Adopt a <code>std::vector&lt;T&gt;</code> in O(1), stay flat while unshared, and promote lazily for aliasing, slicing, and slot reordering.
+  Adopt a <code>std::vector&lt;T&gt;</code> in O(1), stay flat while unshared, and promote lazily once owning handles are taken.
 </p>
 
 <p align="center">
@@ -23,7 +23,7 @@
 
 `std::vector<T>` stores values contiguously, so references and pointers dangle on growth, erasure, or reordering. `std::vector<std::shared_ptr<T>>` gives language bindings stable references to mutable elements, but pays one heap allocation per element and pointer chasing on every scan even when nothing is aliased.
 
-pyvec keeps values in a contiguous `std::vector<T>` until an operation needs owning handles or indirect slot manipulation, then promotes lazily through three storage modes: flat (`std::vector<T>`), direct paged storage, and indirect slot-order storage.
+pyvec keeps values in a contiguous `std::vector<T>` until an operation takes or writes owning handles, then promotes lazily through three storage modes: flat (`std::vector<T>`), direct paged storage, and indirect slot-order storage.
 
 - **O(1) vector transfer and contiguous fast path.** `PyVec<T>(std::vector<T>&&)` transfers an existing vector without copying (and `extract_flat() &&` moves it back out while flat); `is_flat()`, `flat_span()`, and `flat_data()` expose contiguous memory while unshared.
 - **Stable owning handles.** `at_shared()`, `pop_shared()`, `handles()`, and `make_handle<T>()` return `std::shared_ptr<T>` handles that survive reordering, erasure, and container destruction, and may be released on another thread.
@@ -115,7 +115,7 @@ See [`include/pyvec/pyvec.hpp`](include/pyvec/pyvec.hpp) for full per-method pre
 
 ## Storage model and contracts
 
-- **One-way storage promotion.** A `PyVec` starts flat (`std::vector<T>`), promotes to direct paged storage when handles are taken from a non-empty list, and promotes to indirect slot storage on slot reorders, removals, mid-sequence inserts, or shared-handle writes. `clear()` empties the sequence without demoting back to flat storage; a deep copy (`PyVec(const PyVec&)`) creates a fresh flat sequence.
+- **One-way storage promotion.** A `PyVec` starts flat (`std::vector<T>`) and stays flat until handles are taken or written: inserts, removals and reorders edit the vector directly. Taking handles from a non-empty list promotes to direct paged storage; shared-handle writes, and slot reorders, removals or mid-sequence inserts on paged storage, promote to indirect slot storage. `clear()` empties the sequence without demoting back to flat storage; a deep copy (`PyVec(const PyVec&)`) creates a fresh flat sequence.
 - **Element requirements.** `T` must be addressable (`bool` is rejected at compile time) and either copy-constructible or nothrow move-constructible.
 - **Lifetimes and invalidation.** Owning handles (`std::shared_ptr<T>`) survive all container mutations and container destruction. References, `flat_data()` pointers, and iterators (`iterator`, `const_iterator`, `shared_iterator`) borrow until the next structural mutation or storage promotion.
 - **Normalized slices.** `Slice{start, count, step}` expects C++-normalized indices: `step != 0`, a negative `step` walks backward from `start`, an empty slice (`count == 0`) may start at `size()`, and every index visited by a nonempty slice must lie in `[0, size())`. Unit-step (`step == 1`) replacement may change the length; extended-slice (`step != 1`) replacement requires `count == slice.count`.

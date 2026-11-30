@@ -9,9 +9,11 @@
 /// - **Storage promotion.** A sequence starts in contiguous `std::vector<T>`
 ///   storage (including O(1) transfer via `PyVec<T>(std::vector<T>&&)`). It
 ///   promotes lazily to paged storage (`PagedValues`) when owning handles are
-///   taken, and to indirect slot storage (`IndirectOrder`) when slots are
-///   reordered, erased, or populated with shared handles. Promotion is one-way;
-///   deep copies produce a fresh flat sequence.
+///   taken or written. Flat storage has no handles, so value-only edits
+///   (insert, erase, reorder) keep it flat. Paged storage moves to indirect
+///   slot storage (`IndirectOrder`) when slots are reordered or erased, or
+///   inserted before the end. Promotion is one-way; deep copies produce a fresh
+///   flat sequence.
 /// - **Handles vs. borrows.** Owning handles (`std::shared_ptr<T>`) returned by
 ///   `at_shared()`, `pop_shared()`, `handles()`, and `make_handle<T>()` remain
 ///   valid across reordering, erasure, and container destruction, and may be
@@ -766,6 +768,50 @@ private:
 
     // Replaces flat values with `values[index_at(k)]` for each k. Moves only when
     // moving cannot throw, so a throwing copy leaves `values` unchanged.
+    // In-place flat edits keep the strong guarantee only when moves cannot throw;
+    // otherwise the edited sequence is built in a new vector and swapped in.
+    static constexpr bool flat_edits_in_place
+        = std::is_nothrow_move_constructible_v<T> && std::is_nothrow_move_assignable_v<T>;
+
+    // Removes every flat value whose original index satisfies `remove`, which
+    // must not throw.
+    template<typename Remove>
+    static void erase_flat(Flat& values, Remove remove) {
+        if constexpr (flat_edits_in_place) {
+            std::size_t write = 0;
+            for (std::size_t i = 0; i < values.size(); ++i) {
+                if (remove(i)) { continue; }
+                if (write != i) { values[write] = std::move(values[i]); }
+                ++write;
+            }
+            values.erase(values.begin() + static_cast<std::ptrdiff_t>(write), values.end());
+        } else {
+            Flat next;
+            next.reserve(values.size());
+            for (std::size_t i = 0; i < values.size(); ++i) {
+                if (!remove(i)) { next.push_back(std::move_if_noexcept(values[i])); }
+            }
+            values.swap(next);
+        }
+    }
+
+    static void insert_flat(Flat& values, std::size_t pos, T&& value) {
+        if constexpr (flat_edits_in_place) {
+            values.insert(values.begin() + static_cast<std::ptrdiff_t>(pos), std::move(value));
+        } else {
+            Flat next;
+            next.reserve(values.size() + 1);
+            for (std::size_t i = 0; i < pos; ++i) {
+                next.push_back(std::move_if_noexcept(values[i]));
+            }
+            next.push_back(std::move_if_noexcept(value));
+            for (std::size_t i = pos; i < values.size(); ++i) {
+                next.push_back(std::move_if_noexcept(values[i]));
+            }
+            values.swap(next);
+        }
+    }
+
     template<typename IndexAt>
     static void gather_flat(Flat& values, IndexAt index_at) {
         Flat next;
@@ -793,6 +839,10 @@ private:
     template<typename Remove>
     void compact(Remove remove) {
         if (empty()) { return; }
+        if (auto* values = flat()) {
+            erase_flat(*values, remove);
+            return;
+        }
         Promotion pending(*this);
         static_cast<void>(pending.order(size()));
         pending.commit();
@@ -1259,13 +1309,18 @@ public:
 
     /// Inserts an independent copy of `value` at index `pos`.
     ///
-    /// Appending at `pos == size()` stays in the current storage mode; inserting
-    /// before the end promotes to indirect storage.
+    /// Flat storage stays flat. Otherwise appending at `pos == size()` stays in
+    /// the current storage mode and inserting before the end promotes to
+    /// indirect storage.
     ///
     /// @throws std::out_of_range if `pos > size()`.
     /// @throws std::overflow_error if the resulting size or owner table overflows.
     void insert(std::size_t pos, const T& value) {
         if (pos > size()) { check_index(pos); }
+        if (auto* values = flat()) {
+            insert_flat(*values, pos, T(value));
+            return;
+        }
         if (pos == size()) {
             push_back(value);
         } else {
@@ -1275,13 +1330,18 @@ public:
 
     /// Inserts an independent element moved from `value` at index `pos`.
     ///
-    /// Appending at `pos == size()` stays in the current storage mode; inserting
-    /// before the end promotes to indirect storage.
+    /// Flat storage stays flat. Otherwise appending at `pos == size()` stays in
+    /// the current storage mode and inserting before the end promotes to
+    /// indirect storage.
     ///
     /// @throws std::out_of_range if `pos > size()`.
     /// @throws std::overflow_error if the resulting size or owner table overflows.
     void insert(std::size_t pos, T&& value) {
         if (pos > size()) { check_index(pos); }
+        if (auto* values = flat()) {
+            insert_flat(*values, pos, std::move(value));
+            return;
+        }
         if (pos == size()) {
             push_back(std::move(value));
         } else {
@@ -1304,12 +1364,26 @@ public:
 
     /// Removes slot `i` and returns its owning handle.
     ///
-    /// Promotes storage to indirect mode if needed. Remaining elements keep
-    /// their relative order and existing handles remain valid.
+    /// Flat storage stays flat; otherwise promotes storage to indirect mode if
+    /// needed. Remaining elements keep their relative order and existing handles
+    /// remain valid.
     ///
     /// @throws std::out_of_range if `i >= size()`.
     [[nodiscard]] handle_type pop_shared(std::size_t i) {
         check_index(i);
+        if (auto* values = flat()) {
+            // Copy out unless the erase below moves in place and cannot throw, so a
+            // failed erase leaves the popped value intact.
+            auto handle = [&] {
+                if constexpr (flat_edits_in_place || !std::is_copy_constructible_v<T>) {
+                    return make_handle<T>(std::move((*values)[i]));
+                } else {
+                    return make_handle<T>(std::as_const((*values)[i]));
+                }
+            }();
+            erase_flat(*values, [i](std::size_t k) { return k == i; });
+            return handle;
+        }
         if (!std::holds_alternative<Order>(storage_)) {
             Promotion pending(*this);
             static_cast<void>(pending.order(size()));
@@ -1328,13 +1402,18 @@ public:
 
     /// Removes slot `i` and releases the sequence's ownership of its element.
     ///
-    /// Promotes storage to indirect mode if needed. Non-trivial or large
+    /// Flat storage stays flat; otherwise promotes storage to indirect mode if
+    /// needed. Non-trivial or large
     /// elements are destroyed immediately if no external handle remains; small
     /// trivially destructible elements share a page until its last handle exits.
     ///
     /// @throws std::out_of_range if `i >= size()`.
     void erase(std::size_t i) {
         check_index(i);
+        if (auto* values = flat()) {
+            erase_flat(*values, [i](std::size_t k) { return k == i; });
+            return;
+        }
         if (!std::holds_alternative<Order>(storage_)) {
             Promotion pending(*this);
             static_cast<void>(pending.order(size()));
@@ -1381,6 +1460,12 @@ public:
             scan([&state](std::size_t i) -> const T& { return state.value(state.order()[i]); });
         }
         if (removed == 0) { return 0; }
+        if (auto* values = flat()) {
+            erase_flat(*values, [&mask](std::size_t i) {
+                return ((mask[i / 64] >> (i % 64)) & 1U) != 0;
+            });
+            return removed;
+        }
         const auto kept = n - removed;
         if (auto* state = std::get_if<Order>(&storage_)) {
             auto&       slots = state->order();
