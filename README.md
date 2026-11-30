@@ -213,11 +213,10 @@ classDiagram
 #include <pyvec/pyvec.hpp>
 #include <iostream>
 
-using namespace pycontainer;
 
 int main() {
     // Create a pyvec with initializer list
-    pyvec<int> pv = {1, 2, 3, 4, 5};
+    pycontainer::pyvec<int> pv = {1, 2, 3, 4, 5};
 
     // Append an element
     pv.append(6);
@@ -277,7 +276,7 @@ int main() {
 
 ## Build and consume pyvec
 
-pyvec requires CMake 3.21 and a C++20 compiler. Link `pyvec::pyvec` after adding the checkout with `add_subdirectory()` or `FetchContent_MakeAvailable()`. Include `<pyvec/pyvec.hpp>` in client code.
+pyvec requires CMake 3.21 and a C++20 compiler. Link `pyvec::pyvec` after adding the checkout with `add_subdirectory()` or `FetchContent_MakeAvailable()`. Include `<pyvec/pyvec.hpp>` in client code. Qualify the legacy class as `pycontainer::pyvec<T>` to distinguish it from the `pyvec` namespace.
 
 To install the headers and CMake package, run the release preset and install into a prefix of your choice.
 

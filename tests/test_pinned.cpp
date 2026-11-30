@@ -51,6 +51,8 @@ TEST_CASE("pins retain aligned objects after page rollover and thread exit") {
         for (int i = 0; i < 130; ++i) { values.push_back(pyvec::make_pinned<AlignedValue>(i)); }
     });
     producer.join();
+    REQUIRE_FALSE(values[0].owner_before(values[1]));
+    REQUIRE_FALSE(values[1].owner_before(values[0]));
     const bool different_pages
         = values.front().owner_before(values.back()) || values.back().owner_before(values.front());
     REQUIRE(different_pages);
