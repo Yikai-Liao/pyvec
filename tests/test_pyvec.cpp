@@ -275,7 +275,7 @@ TEST_CASE("flat extension reuses reserved storage for throwing copies") {
 
     int            copies = 0;
     PyVec<Counted> notes;
-    notes.reserve(6);
+    notes.reserve(8);
     notes.emplace_back(copies, 1);
     auto*            data = notes.flat_data();
     const std::array batch{Counted(copies, 2), Counted(copies, 3)};
@@ -284,10 +284,12 @@ TEST_CASE("flat extension reuses reserved storage for throwing copies") {
     REQUIRE(copies == 3);
     REQUIRE(notes.flat_data() == data);
     REQUIRE(notes.back().value == 1);
-    const std::array bad_batch{Counted(copies, 4), Counted(copies, -5)};
+    const std::array bad_batch{Counted(copies, 4), Counted(copies, 5), Counted(copies, -6)};
     REQUIRE_THROWS_AS(notes.extend(bad_batch), std::runtime_error);
-    REQUIRE(copies == 5);
+    REQUIRE(copies == 6);
     REQUIRE(notes.flat_data() == data);
-    REQUIRE(notes.size() == 4);
-    REQUIRE(notes.back().value == 1);
+    REQUIRE(
+        std::vector<int>{notes[0].value, notes[1].value, notes[2].value, notes[3].value}
+        == std::vector<int>{1, 2, 3, 1}
+    );
 }
