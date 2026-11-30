@@ -863,8 +863,11 @@ public:
     }
     void replace_slice_shared(Slice slice, std::span<const handle_type> handles) {
         for (const auto& handle : handles) { check_handle(handle); }
-        Promotion pending(*this);
-        assign_slice(slice, handles.size(), [&](std::size_t i) { return handles[i]; }, pending);
+        std::vector<handle_type> stable_handles(handles.begin(), handles.end());
+        Promotion                pending(*this);
+        assign_slice(
+            slice, stable_handles.size(), [&](std::size_t i) { return stable_handles[i]; }, pending
+        );
     }
     void erase_slice(Slice slice) {
         check_slice(slice);

@@ -104,6 +104,28 @@ TEST_CASE("shared handles point to live objects after their list releases storag
     REQUIRE(**cell_handle == 257);
 }
 
+TEST_CASE("shared span edits retain handles into flat elements") {
+    struct Node {
+        int                   value;
+        std::shared_ptr<Node> child;
+    };
+
+    auto        child = std::make_shared<Node>(Node{7, {}});
+    PyVec<Node> appended;
+    appended.push_back(Node{1, child});
+    std::span<const PyVec<Node>::handle_type> append_handles(&appended[0].child, 1);
+    appended.extend_shared(append_handles);
+    REQUIRE(appended.share(1) == child);
+    REQUIRE(appended[0].value == 1);
+
+    PyVec<Node> replaced;
+    replaced.push_back(Node{2, child});
+    std::span<const PyVec<Node>::handle_type> replace_handles(&replaced[0].child, 1);
+    replaced.replace_slice_shared({0, 1, 1}, replace_handles);
+    REQUIRE(replaced.size() == 1);
+    REQUIRE(replaced.share(0) == child);
+}
+
 TEST_CASE("self insertion and cross-list handles release their owners") {
     std::weak_ptr<int> first;
     std::weak_ptr<int> second;
