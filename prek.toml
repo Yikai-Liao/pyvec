@@ -1,5 +1,3 @@
-exclude = '^include/pyvec/detail/gfx/'
-
 [[repos]]
 repo = "builtin"
 hooks = [

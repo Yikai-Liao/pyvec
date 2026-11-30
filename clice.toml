@@ -2,6 +2,6 @@
 compile_commands = ["build/dev"]
 
 [[rules]]
-patterns = ["build/**", "include/pyvec/detail/gfx/**"]
+patterns = ["build/**"]
 lint = false
 format = false
