@@ -306,8 +306,9 @@ TEST_CASE("flat extension reuses reserved storage for throwing copies") {
     REQUIRE_THROWS_AS(notes.extend(bad_batch), std::runtime_error);
     REQUIRE(copies == 6);
     REQUIRE(notes.flat_data() == data);
-    REQUIRE(
-        std::vector<int>{notes[0].value, notes[1].value, notes[2].value, notes[3].value}
-        == std::vector<int>{1, 2, 3, 1}
-    );
+    REQUIRE(notes.size() == 4);
+    REQUIRE(notes[0].value == 1);
+    REQUIRE(notes[1].value == 2);
+    REQUIRE(notes[2].value == 3);
+    REQUIRE(notes[3].value == 1);
 }
