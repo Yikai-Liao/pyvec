@@ -1695,7 +1695,7 @@ public:
                                            && std::is_copy_constructible_v<T> && sizeof(T) <= 12
                                            && alignof(T) <= 4;
         if constexpr (inline_sort_value) {
-            if (count <= std::numeric_limits<std::uint32_t>::max()) {
+            if (!existing && count <= std::numeric_limits<std::uint32_t>::max()) {
                 // Pack small trivially copyable values with a 32-bit position (<= 16 B)
                 // to avoid pointer chasing across comparisons without increasing peak heap.
                 std::vector<std::pair<T, std::uint32_t>> candidates;
@@ -1711,21 +1711,13 @@ public:
                         return std::invoke(comp, a.first, b.first);
                     }
                 );
-                if (existing) {
-                    std::vector<Id> next;
-                    next.reserve(count);
-                    const auto& old = existing->order();
-                    for (const auto& entry : candidates) { next.push_back(old[entry.second]); }
-                    indirect().order().swap(next);
-                } else {
-                    Promotion pending(*this);
-                    auto&     staged = pending.order_unfilled(count);
-                    auto&     slots  = staged.order();
-                    for (const auto& entry : candidates) {
-                        slots.push_back(static_cast<Id>(entry.second) << 1);
-                    }
-                    pending.commit();
+                Promotion pending(*this);
+                auto&     staged = pending.order_unfilled(count);
+                auto&     slots  = staged.order();
+                for (const auto& entry : candidates) {
+                    slots.push_back(static_cast<Id>(entry.second) << 1);
                 }
+                pending.commit();
                 return;
             }
         }
