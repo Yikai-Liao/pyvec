@@ -210,7 +210,7 @@ classDiagram
 ## Example Usage
 
 ```cpp
-#include "pyvec.hpp"
+#include <pyvec/pyvec.hpp>
 #include <iostream>
 
 using namespace pycontainer;
@@ -275,6 +275,40 @@ int main() {
 
 ---
 
+## Build and consume pyvec
+
+pyvec requires CMake 3.21 and a C++20 compiler. Link `pyvec::pyvec` after adding the checkout with `add_subdirectory()` or `FetchContent_MakeAvailable()`. Include `<pyvec/pyvec.hpp>` in client code.
+
+To install the headers and CMake package, run the release preset and install into a prefix of your choice.
+
+```sh
+cmake --preset release
+cmake --install build/release --prefix /path/to/prefix
+```
+
+Pass the prefix to the consumer with `CMAKE_PREFIX_PATH`.
+
+```cmake
+find_package(pyvec 0.2 CONFIG REQUIRED)
+target_link_libraries(my_target PRIVATE pyvec::pyvec)
+```
+
+`PYVEC_INSTALL` defaults to on for stand-alone builds and off for embedded builds. `PYVEC_BUILD_TESTS` and `PYVEC_BUILD_BENCHMARKS` default to off. Enabling them adds Catch2 and nanobench, respectively, to the build. The presets use Ninja.
+
+## Develop and release
+
+```sh
+cmake --preset dev
+cmake --build --preset dev
+ctest --preset dev
+prek run --all-files
+clice lint
+```
+
+Use `asan-ubsan` in place of `dev` to run the tests under ASan and UBSan with GCC or Clang. Configure `dev` with `-DPYVEC_BUILD_BENCHMARKS=ON` and build the `pyvec_bench` target to run the benchmark in `build/dev/bench/`.
+
+The **CI** workflow builds the header archive and exercises it through `find_package()` after extraction. For a release, push a `vX.Y.Z` tag matching the CMake project version. The **Release** workflow runs CI for that tag and publishes its verified archive as a GitHub release asset.
+
 ## License
 
-This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.
+pyvec is available under [MIT or Apache-2.0](LICENSE). The bundled timsort headers retain their MIT notices.

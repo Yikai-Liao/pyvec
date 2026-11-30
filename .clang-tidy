@@ -1,0 +1,16 @@
+Checks: >-
+  -*,
+  bugprone-dangling-handle,
+  bugprone-exception-escape,
+  clang-analyzer-*,
+  cppcoreguidelines-avoid-non-const-global-variables,
+  cppcoreguidelines-owning-memory,
+  google-explicit-constructor,
+  modernize-use-nodiscard,
+  readability-identifier-naming
+HeaderFilterRegex: '.*/include/pyvec/pyvec.hpp$'
+CheckOptions:
+  readability-identifier-naming.ClassCase: CamelCase
+  readability-identifier-naming.StructCase: CamelCase
+  readability-identifier-naming.FunctionCase: lower_case
+  readability-identifier-naming.MethodCase: lower_case

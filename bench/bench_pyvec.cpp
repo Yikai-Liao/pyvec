@@ -6,7 +6,7 @@
 #include <vector>
 #include <nanobench.h>
 
-#include "pyvec.hpp"
+#include <pyvec/pyvec.hpp>
 
 using namespace ankerl;
 using namespace pycontainer;
