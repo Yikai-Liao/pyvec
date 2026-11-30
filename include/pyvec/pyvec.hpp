@@ -68,9 +68,8 @@ struct PinPage {
         alignas(T) std::byte bytes[sizeof(T)];
     };
 
-    // Reserve 24 bytes for the std::shared_ptr control block so the combined
-    // make_shared_for_overwrite allocation fits inside a single 4 KiB OS page.
-    static constexpr std::size_t capacity = std::max<std::size_t>(1, (4096 - 24) / sizeof(T));
+    // Slots per page = 4 KiB of payload.
+    static constexpr std::size_t capacity = std::max<std::size_t>(1, 4096 / sizeof(T));
     std::array<Slot, capacity>   slots;
 
     struct Cursor {
