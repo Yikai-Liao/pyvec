@@ -94,10 +94,10 @@ async function executePairedRun(options: {
     await save();
   }
 
-  diagnostic("Measuring same-host std::vector<Note> reference (current binary once)");
+  diagnostic("Measuring same-host std references (current binary once)");
   const refBatch = await runBenchmarkBatch({
     binary: binaries.current.timing,
-    ids: [STD_VECTOR_REFS.scan, STD_VECTOR_REFS.sort],
+    ids: Object.values(STD_VECTOR_REFS),
     repetitions: 5,
     warmupSeconds: 0.02,
     minTimeSeconds: 0.02,
@@ -106,6 +106,8 @@ async function executePairedRun(options: {
   run.stdVectorNs = {
     scanNs: median(refBatch.samples[STD_VECTOR_REFS.scan]),
     sortNs: median(refBatch.samples[STD_VECTOR_REFS.sort]),
+    pushBackNs: median(refBatch.samples[STD_VECTOR_REFS.pushBack]),
+    makeSharedNs: median(refBatch.samples[STD_VECTOR_REFS.makeShared]),
   };
   await save();
 

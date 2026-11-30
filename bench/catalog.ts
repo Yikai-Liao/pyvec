@@ -30,6 +30,8 @@ export const GROUPS = {
 export const STD_VECTOR_REFS = {
   scan: "baseline/scan-note/std-vector/100000",
   sort: "baseline/sort-note/std-vector/100000",
+  pushBack: "baseline/push-back-note/std-vector/100000",
+  makeShared: "baseline/construct-handle/std-make-shared/100000",
 } as const;
 
 export type GroupId = keyof typeof GROUPS;
@@ -42,7 +44,7 @@ export interface CaseEntry {
   budget: BudgetTier;
 }
 
-/** Curated PR regression suite: 23 pyvec cases + 2 std::vector<Note> baseline anchors. */
+/** Curated PR regression suite: 24 PyVec cases, with 4 std reference cases measured separately. */
 export const PR_CASES: readonly CaseEntry[] = [
   {
     id: "scan/flat/100000",
@@ -140,6 +142,13 @@ export const PR_CASES: readonly CaseEntry[] = [
     group: "handles",
     label: "replace_slice_shared",
     detail: "10,000 middle slots",
+    budget: "slow",
+  },
+  {
+    id: "reorder/sort-flat-note/100000",
+    group: "reorder",
+    label: "sort (flat Note)",
+    detail: "100,000 random Notes",
     budget: "slow",
   },
   {

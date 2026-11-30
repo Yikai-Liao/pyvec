@@ -15,9 +15,9 @@ import {
 } from "./model.ts";
 import { formatChange } from "./plot/annotations.ts";
 import {
-  renderAnchorLine,
   renderComparisonTable,
   renderMemoryChangesSvg,
+  renderStdComparisonTable,
   renderTimeChangesSvg,
 } from "./report.ts";
 
@@ -147,8 +147,8 @@ export function renderPrMarkdown(options: {
       row.verdict !== "within noise" || hasMemoryRegression(row) || hasMemoryImprovement(row),
   );
   const out = [`### Benchmarks · ${summary.headline}`];
-  const anchorLine = renderAnchorLine(summary);
-  if (anchorLine) out.push("", anchorLine);
+  const stdTable = renderStdComparisonTable(summary);
+  if (stdTable) out.push("", stdTable);
 
   if (summary.slower.length || summary.memHigher.length) {
     out.push("", "> [!CAUTION]");

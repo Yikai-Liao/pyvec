@@ -407,7 +407,7 @@ void register_all_benchmarks() {
     const auto share_note    = [](const Note& v) { return std::make_shared<Note>(v); };
     const auto share_rec     = [](const Record& v) { return std::make_shared<Record>(v); };
 
-    // --- PR regression suite (23 pyvec cases + 2 std::vector<Note> anchors) ---
+    // --- PR regression suite (24 PyVec cases) ---
     add("scan/flat/100000",
         [=](benchmark::State& s) { bench_scan(s, 100'000, make_flat<Note>, note_time); });
     add("scan/paged/100000",
@@ -513,6 +513,12 @@ void register_all_benchmarks() {
         );
     });
 
+    add("reorder/sort-flat-note/100000", [=](benchmark::State& s) {
+        const auto base = make_notes(100'000);
+        bench_mutate(
+            s, base.size(), [&] { return make_flat(base); }, [=](auto& seq) { seq.sort(note_less); }
+        );
+    });
     add("reorder/sort-paged-note/100000", [=](benchmark::State& s) {
         const auto base = make_notes(100'000);
         bench_mutate(
