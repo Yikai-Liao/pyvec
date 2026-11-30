@@ -1713,7 +1713,7 @@ public:
         });
         if (already_sorted) { return; }
 
-        const auto*    existing = std::get_if<Order>(&storage_);
+        const auto*    existing          = std::get_if<Order>(&storage_);
         constexpr bool inline_sort_value = std::is_trivially_copyable_v<T>
                                            && std::is_copy_constructible_v<T> && sizeof(T) <= 12
                                            && alignof(T) <= 4;
