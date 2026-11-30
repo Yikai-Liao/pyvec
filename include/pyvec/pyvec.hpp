@@ -1729,8 +1729,9 @@ public:
         if (already_sorted) { return; }
 
         const auto*    existing = std::get_if<Order>(&storage_);
-        constexpr bool inline_sort_value
-            = std::is_trivially_copyable_v<T> && sizeof(T) <= 12 && alignof(T) <= 4;
+        constexpr bool inline_sort_value = std::is_trivially_copyable_v<T>
+                                           && std::is_copy_constructible_v<T> && sizeof(T) <= 12
+                                           && alignof(T) <= 4;
         if constexpr (inline_sort_value) {
             if (count <= std::numeric_limits<std::uint32_t>::max()) {
                 // Pack small trivially copyable values with a 32-bit position (<= 16 B)

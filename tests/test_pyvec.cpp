@@ -279,6 +279,36 @@ TEST_CASE("list operations reorder handles and preserve equal-key order") {
     REQUIRE(second->second == 1);
 }
 
+TEST_CASE("sort preserves handles for small trivially copyable move-only values") {
+    struct MoveOnly {
+        int value;
+
+        explicit MoveOnly(int v) : value(v) {}
+        MoveOnly(const MoveOnly&) = delete;
+        MoveOnly(MoveOnly&&)      = default;
+    };
+    static_assert(std::is_trivially_copyable_v<MoveOnly>);
+    static_assert(!std::is_copy_constructible_v<MoveOnly>);
+    static_assert(sizeof(MoveOnly) <= 12 && alignof(MoveOnly) <= 4);
+
+    PyVec<MoveOnly> values;
+    values.emplace_back(2);
+    values.emplace_back(1);
+    values.emplace_back(2);
+    const auto first  = values.at_shared(0);
+    const auto second = values.at_shared(1);
+    const auto third  = values.at_shared(2);
+
+    values.sort([](const MoveOnly& a, const MoveOnly& b) { return a.value < b.value; });
+
+    REQUIRE(values[0].value == 1);
+    REQUIRE(values[1].value == 2);
+    REQUIRE(values[2].value == 2);
+    REQUIRE(values.at_shared(0) == second);
+    REQUIRE(values.at_shared(1) == first);
+    REQUIRE(values.at_shared(2) == third);
+}
+
 TEST_CASE("append_range accepts non-contiguous input ranges") {
     PyVec<int>     vals{1, 2};
     std::list<int> extra{3, 4, 5};
