@@ -155,7 +155,7 @@ bun run bench baselines                        # PyVec vs std::vector, std::dequ
 bun run bench report bench/results/<run-dir>   # regenerate SVGs & Markdown offline
 ```
 
-Pull requests touching `include/` or `bench/` run paired time and heap-memory benchmarks against the PR merge-base in `.github/workflows/benchmark.yml` and post SVG charts and detail tables directly to the PR.
+Pull requests touching `include/` or `bench/` run paired time and epoch-scoped heap-memory benchmarks against the PR merge-base on a single host in `.github/workflows/benchmark.yml` (carrying `std::vector<Note>` scan/sort anchors on the same runner). Same-repository PRs receive the `Benchmarks` Check Run, PR comment, and SVG charts; fork PRs run read-only after maintainer approval and write their full tables to the workflow run summary.
 
 CI runs the test suite on Linux, macOS, and Windows, exercises `add_subdirectory()`, `FetchContent`, and `find_package()` consumers (including from a relocated CPack tarball built with CMake 3.21), runs `asan-ubsan`, and checks formatting and `clice lint`. Pushing a `vX.Y.Z` tag matching the CMake project version runs the full CI workflow and publishes the verified archive as a GitHub release asset.
 

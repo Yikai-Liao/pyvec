@@ -2,24 +2,26 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { catalog } from "./catalog.ts";
+import { PR_CASES, resolveBaselineCases, resolvePrCases } from "./catalog.ts";
+import { parseCpuList } from "./cli.ts";
 import { parseGBenchJson } from "./gbench.ts";
 import {
   classifyMemoryDelta,
+  geomean,
   type LocalSummary,
-  shardCases,
+  median,
   summarizeComparison,
-} from "./local/model.ts";
-import { renderMemoryChangesSvg, renderTimeChangesSvg } from "./local/report.ts";
-import { loadPlan, resolvePlanCases } from "./plan.ts";
-import { renderPrMarkdown } from "./pr/publish.ts";
-import { geomean, median, summarizeRatios } from "./statistics.ts";
+  summarizeRatios,
+} from "./model.ts";
+import { renderPrMarkdown } from "./publish.ts";
+import { renderMemoryChangesSvg, renderTimeChangesSvg } from "./report.ts";
 
-test("statistics: median, geomean, and 99% distribution-free ratio intervals", () => {
+test("statistics: 99% interval verdict rejects median-only alerts", () => {
   assert.equal(median([3, 1, 2]), 2);
   assert.equal(median([4, 1, 3, 2]), 2.5);
   assert.ok(Math.abs(geomean([2, 8]) - 4) < 1e-12);
 
+  // Entire 99% interval outside ±5% alerts as slower / faster.
   const slower = summarizeRatios(Array.from({ length: 13 }, () => 1.15));
   assert.equal(slower.verdict, "slower");
   assert.ok(slower.low > 1.05);
@@ -28,23 +30,36 @@ test("statistics: median, geomean, and 99% distribution-free ratio intervals", (
   assert.equal(faster.verdict, "faster");
   assert.ok(faster.high < 0.95);
 
-  const quiet = summarizeRatios([0.98, 1.01, 0.99, 1.02, 1.0, 0.99, 1.01, 1.0, 0.98, 1.02, 1.0]);
-  assert.equal(quiet.verdict, "within noise");
+  // Median crosses +5% (1.10), but 99% lower bound is 1.00 <= 1.05: must stay within noise.
+  const medianOnlySlower = summarizeRatios([
+    1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.1, 1.1, 1.1, 1.1, 1.1, 1.1, 1.1,
+  ]);
+  assert.equal(medianOnlySlower.ratio, 1.1);
+  assert.equal(medianOnlySlower.low, 1.0);
+  assert.equal(medianOnlySlower.verdict, "within noise");
+
+  // Mirror: median crosses -5% (0.90), but 99% upper bound is 1.00 >= 0.95: must stay within noise.
+  const medianOnlyFaster = summarizeRatios([
+    0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+  ]);
+  assert.equal(medianOnlyFaster.ratio, 0.9);
+  assert.equal(medianOnlyFaster.high, 1.0);
+  assert.equal(medianOnlyFaster.verdict, "within noise");
 });
 
-test("catalog and preset plans load and resolve disjoint shards", async () => {
-  for (const preset of ["smoke", "local", "pr", "baselines"]) {
-    const plan = await loadPlan(preset);
-    const cases = resolvePlanCases(plan);
-    assert.ok(cases.length > 0, `preset ${preset} should resolve cases`);
+test("parseCpuList accepts single CPUs and ranges while rejecting inverted or malformed lists", () => {
+  for (const valid of ["0", "3", "0-3", "0,2-3", "1,4,6-7"]) {
+    assert.equal(parseCpuList(valid), valid);
   }
-  const allPr = resolvePlanCases(await loadPlan("pr"));
-  assert.equal(allPr.length, catalog.cases.length);
+  for (const invalid of ["", "3-0", "0-", "-2", "0,,2", "cpu0", "0-1-2"]) {
+    assert.throws(() => parseCpuList(invalid));
+  }
+});
 
-  const s1 = shardCases(allPr, 1, 2);
-  const s2 = shardCases(allPr, 2, 2);
-  assert.equal(s1.length + s2.length, allPr.length);
-  assert.deepEqual([...s1, ...s2].sort(), [...allPr].sort());
+test("catalog presets resolve expected PR and baseline cases", () => {
+  assert.equal(resolvePrCases({ preset: "pr" }).length, PR_CASES.length);
+  assert.ok(resolvePrCases({ preset: "smoke" }).includes("anchor/std-vector-scan/100000"));
+  assert.ok(resolveBaselineCases().includes("baseline/scan-note/std-vector/100000"));
 });
 
 test("gbench JSON parser decodes timing and memory UserCounters", () => {
@@ -59,38 +74,35 @@ test("gbench JSON parser decodes timing and memory UserCounters", () => {
       },
       benchmarks: [
         {
-          name: "memory/footprint-paged/100000",
-          run_name: "memory/footprint-paged/100000",
+          name: "alloc/promote-note/100000",
+          run_name: "alloc/promote-note/100000",
           run_type: "iteration",
           iterations: 1,
-          real_time: 950000,
-          cpu_time: 940000,
+          real_time: 530000,
+          cpu_time: 528000,
           time_unit: "ns",
-          peak_bytes: 2413664,
+          peak_bytes: 1213664,
           retained_bytes: 1213664,
           retained_allocs: 392,
-          alloc_bytes: 2413664,
-          alloc_count: 393,
+          alloc_bytes: 1213664,
+          alloc_count: 392,
           bytes_per_elem: 12.13664,
         },
       ],
     }),
   );
   assert.equal(parsed.benchmarks[0].retained_bytes, 1213664);
-  assert.equal(parsed.benchmarks[0].alloc_count, 393);
+  assert.equal(parsed.benchmarks[0].alloc_count, 392);
 });
 
 test("memory verdict respects percentage threshold and byte floor", () => {
-  // Small absolute change below 4 KiB floor stays unchanged.
   assert.equal(classifyMemoryDelta(1000, 2000, 4096).verdict, "unchanged");
-  // > 2% and > 4 KiB triggers higher/lower alerts.
   assert.equal(classifyMemoryDelta(1_000_000, 1_050_000, 4096).verdict, "higher");
   assert.equal(classifyMemoryDelta(1_000_000, 950_000, 4096).verdict, "lower");
-  // Within ±2% stays unchanged.
   assert.equal(classifyMemoryDelta(1_000_000, 1_010_000, 4096).verdict, "unchanged");
 });
 
-test("shared comparison summary renders time SVG, memory SVG, and PR Markdown", () => {
+test("comparison summary excludes anchor drift from pyvec verdicts and renders SVGs + Markdown", () => {
   const rows: LocalSummary[] = [
     {
       id: "scan/paged/100000",
@@ -165,18 +177,12 @@ test("shared comparison summary renders time SVG, memory SVG, and PR Markdown", 
   const summary = summarizeComparison(rows);
   assert.equal(summary.faster.length, 1);
   assert.equal(summary.memHigher.length, 1);
-  // Anchor drift does not count as a pyvec regression.
   assert.equal(summary.regressions, 1);
   assert.equal(summary.anchors.length, 1);
-  assert.equal(summary.relativeToStdVector.length, 1);
   assert.ok(Math.abs(summary.relativeToStdVector[0].speed - 16200 / 40500) < 1e-9);
 
-  const timeSvg = renderTimeChangesSvg(summary, "main");
-  const memSvg = renderMemoryChangesSvg(summary, "main");
-  assert.match(timeSvg, /Paged scan/);
-  assert.match(timeSvg, /STD::VECTOR BASELINE/);
-  assert.match(memSvg, /Peak heap/);
-  assert.match(memSvg, /Retained heap/);
+  assert.match(renderTimeChangesSvg(summary, "main"), /STD::VECTOR BASELINE/);
+  assert.match(renderMemoryChangesSvg(summary, "main"), /less memory/);
 
   const md = renderPrMarkdown({
     summary,
@@ -189,7 +195,5 @@ test("shared comparison summary renders time SVG, memory SVG, and PR Markdown", 
   });
   assert.match(md, /\[!CAUTION\]/);
   assert.match(md, /\[!TIP\]/);
-  assert.match(md, /vs `std::vector<Note>`/);
-  assert.match(md, /changes\.svg/);
-  assert.match(md, /memory\.svg/);
+  assert.match(md, /vs `std::vector<Note>` \(1×, same host\)/);
 });

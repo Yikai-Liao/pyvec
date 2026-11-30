@@ -2,43 +2,69 @@
 
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { caseSampling, caseSection } from "../catalog.ts";
-import type { MemoryObservation } from "../gbench.ts";
-import { type PrPlan, parsePlan } from "../plan.ts";
-import { geomean, median, summarizeRatios } from "../statistics.ts";
-import type { BinaryPair, BuildProvenance } from "../workspace.ts";
+import { caseSection } from "./catalog.ts";
+import type { GBenchOutput, MemoryObservation } from "./gbench.ts";
+import type { BinaryPair, BuildProvenance } from "./workspace.ts";
 
-/** One deterministic partition of a complete case inventory. */
-export interface Shard {
-  index: number;
-  count: number;
-  allCases: string[];
+export const PRACTICAL_THRESHOLD = 0.05;
+export const MEMORY_PCT_THRESHOLD = 0.02;
+export const MEMORY_BYTES_FLOOR = 4096;
+export const MEMORY_ALLOCS_FLOOR = 4;
+
+export function formatNs(ns: number): string {
+  if (ns >= 1e6) return `${(ns / 1e6).toFixed(2)} ms`;
+  if (ns >= 1e3) return `${(ns / 1e3).toFixed(2)} µs`;
+  return `${ns.toFixed(1)} ns`;
 }
 
-/** Balance complete cases across shards by estimated sampling time. */
-export function shardCases(cases: string[], index: number, count: number): string[] {
-  if (
-    !Number.isInteger(count) ||
-    count < 1 ||
-    count > cases.length ||
-    !Number.isInteger(index) ||
-    index < 1 ||
-    index > count ||
-    new Set(cases).size !== cases.length
-  )
-    throw new Error("Invalid benchmark shard");
-  const lanes: string[][] = Array.from({ length: count }, () => []);
-  const weights = lanes.map(() => 0);
-  const weight = (id: string) => {
-    const budget = caseSampling(id);
-    return budget.samples * (budget.warmup_seconds + budget.min_time_seconds);
-  };
-  for (const id of cases.toSorted((a, b) => weight(b) - weight(a) || a.localeCompare(b))) {
-    const lane = weights.indexOf(Math.min(...weights));
-    lanes[lane].push(id);
-    weights[lane] += weight(id);
+export function formatBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${Math.round(bytes)} B`;
+}
+
+export function formatRatio(value: number): string {
+  return value >= 10 ? `${value.toFixed(1)}×` : `${value.toFixed(2)}×`;
+}
+
+export function median(values: number[]): number {
+  if (!values.length) throw new Error("cannot summarize an empty sample");
+  const sorted = values.toSorted((a, b) => a - b);
+  const mid = sorted.length >> 1;
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+export function geomean(values: number[]): number {
+  if (!values.length || values.some((v) => !Number.isFinite(v) || v <= 0))
+    throw new Error("geometric mean requires positive values");
+  return Math.exp(values.reduce((a, b) => a + Math.log(b), 0) / values.length);
+}
+
+/** Exact binomial 99% distribution-free median interval with ±5% practical alert threshold. */
+export function summarizeRatios(ratios: number[]) {
+  if (ratios.length < 10 || ratios.some((v) => !Number.isFinite(v) || v <= 0))
+    throw new Error("Expected at least ten positive paired ratios");
+  const sorted = ratios.toSorted((a, b) => a - b);
+  const n = sorted.length;
+  let probability = 2 ** -n;
+  let tail = probability;
+  let k = 0;
+  while (k + 1 < n / 2) {
+    const next = (probability * (n - k)) / (k + 1);
+    if (2 * (tail + next) > 0.01) break;
+    probability = next;
+    tail += next;
+    k++;
   }
-  return lanes[index - 1].sort();
+  const low = sorted[k];
+  const high = sorted[n - k - 1];
+  const verdict: "faster" | "slower" | "within noise" =
+    high < 1 - PRACTICAL_THRESHOLD
+      ? "faster"
+      : low > 1 + PRACTICAL_THRESHOLD
+        ? "slower"
+        : "within noise";
+  return { ratio: median(sorted), low, high, verdict };
 }
 
 export interface RevisionPair {
@@ -52,37 +78,43 @@ export interface RevisionPair {
   binaryPaths: { baseline: BinaryPair; current: BinaryPair };
   builds: { baseline: BuildProvenance; current: BuildProvenance };
   cases: string[];
+  samplesOverride?: number;
 }
 
 export interface PreparedPair extends RevisionPair {
   kind: "prepared-revisions";
-  plan: PrPlan;
 }
 
-export interface PairedSample {
-  baseline: number;
-  current: number;
-}
-
-export interface PairedMemory {
-  baseline: MemoryObservation;
-  current: MemoryObservation;
+export interface HostInfo {
+  platform: string;
+  release: string;
+  arch: string;
+  cpu: string;
+  affinity: string;
+  aslr: "disabled" | "uncontrolled";
 }
 
 export interface LocalRun extends RevisionPair {
-  plan: PrPlan;
-  samples: Record<string, PairedSample[]>;
+  kind: "revision-run";
+  samples: Record<string, { baseline: number; current: number }[]>;
   sampleCounts: Record<string, number>;
-  memory: Record<string, PairedMemory>;
-  host: {
-    platform: string;
-    release: string;
-    arch: string;
-    cpu: string;
-    affinity: string;
-    aslr: "disabled" | "uncontrolled";
-  };
-  shard?: Shard;
+  memory: Record<string, { baseline: MemoryObservation; current: MemoryObservation }>;
+  host: HostInfo;
+}
+
+export interface BaselineRun {
+  schema: 1;
+  kind: "baselines";
+  head: string;
+  dirty: boolean;
+  workloads: string[];
+  repetitions: number;
+  build: BuildProvenance;
+  host: HostInfo;
+  gbenchContext: GBenchOutput["context"];
+  cases: string[];
+  samplesNs: Record<string, number[]>;
+  memory: Record<string, MemoryObservation>;
 }
 
 export type MemoryVerdict = "higher" | "lower" | "unchanged";
@@ -113,99 +145,67 @@ export interface LocalSummary {
   memory: MemoryDelta;
 }
 
-/** Deterministic memory verdict: alert on > 2% AND > 4 KiB (bytes) or > 2% AND > 4 allocs. */
-export const MEMORY_PCT_THRESHOLD = 0.02;
-export const MEMORY_BYTES_FLOOR = 4096;
-export const MEMORY_ALLOCS_FLOOR = 4;
-
 export function classifyMemoryDelta(
   baseline: number,
   current: number,
   floor: number,
 ): { ratio: number | null; verdict: MemoryVerdict } {
-  const diff = current - baseline;
   if (baseline <= 0 && current <= 0) return { ratio: 1, verdict: "unchanged" };
   if (baseline <= 0) return { ratio: null, verdict: current > floor ? "higher" : "unchanged" };
   const ratio = current / baseline;
-  if (Math.abs(diff) <= floor) return { ratio, verdict: "unchanged" };
+  if (Math.abs(current - baseline) <= floor) return { ratio, verdict: "unchanged" };
   if (ratio > 1 + MEMORY_PCT_THRESHOLD) return { ratio, verdict: "higher" };
   if (ratio < 1 - MEMORY_PCT_THRESHOLD) return { ratio, verdict: "lower" };
   return { ratio, verdict: "unchanged" };
 }
 
-export function summarizeMemoryPair(pair: PairedMemory): MemoryDelta {
-  const peak = classifyMemoryDelta(
-    pair.baseline.peakBytes,
-    pair.current.peakBytes,
-    MEMORY_BYTES_FLOOR,
-  );
-  const retained = classifyMemoryDelta(
-    pair.baseline.retainedBytes,
-    pair.current.retainedBytes,
-    MEMORY_BYTES_FLOOR,
-  );
-  const alloc = classifyMemoryDelta(
-    pair.baseline.allocCount,
-    pair.current.allocCount,
-    MEMORY_ALLOCS_FLOOR,
-  );
-  return {
-    baselinePeakBytes: pair.baseline.peakBytes,
-    currentPeakBytes: pair.current.peakBytes,
-    peakRatio: peak.ratio,
-    peakVerdict: peak.verdict,
-    baselineRetainedBytes: pair.baseline.retainedBytes,
-    currentRetainedBytes: pair.current.retainedBytes,
-    retainedRatio: retained.ratio,
-    retainedVerdict: retained.verdict,
-    baselineAllocCount: pair.baseline.allocCount,
-    currentAllocCount: pair.current.allocCount,
-    allocDelta: pair.current.allocCount - pair.baseline.allocCount,
-    allocVerdict: alloc.verdict,
-  };
-}
+export const isAnchorCase = (id: string) => id.startsWith("anchor/");
 
-/** Read and validate frozen preparation metadata. */
+export const hasMemoryRegression = (row: LocalSummary) =>
+  row.memory.peakVerdict === "higher" ||
+  row.memory.retainedVerdict === "higher" ||
+  row.memory.allocVerdict === "higher";
+
+export const hasMemoryImprovement = (row: LocalSummary) =>
+  !hasMemoryRegression(row) &&
+  (row.memory.peakVerdict === "lower" ||
+    row.memory.retainedVerdict === "lower" ||
+    row.memory.allocVerdict === "lower");
+
 export async function readPrepared(directory: string): Promise<PreparedPair> {
   const pair = JSON.parse(await readFile(join(directory, "prepared.json"), "utf8"));
   if (
     pair.kind !== "prepared-revisions" ||
     pair.schema !== 1 ||
     pair.protocol !== "paired-gbench-v1" ||
-    ["host", "shard", "samples", "sampleCounts", "memory"].some((field) => field in pair) ||
+    ["host", "samples", "sampleCounts", "memory"].some((field) => field in pair) ||
     !Array.isArray(pair.cases) ||
     !pair.cases.length ||
     new Set(pair.cases).size !== pair.cases.length ||
-    !pair.builds?.baseline ||
-    !pair.builds?.current ||
     !pair.binaryPaths?.baseline?.timing ||
     !pair.binaryPaths?.baseline?.memory ||
     !pair.binaryPaths?.current?.timing ||
     !pair.binaryPaths?.current?.memory
   )
     throw new Error("Expected an unmeasured prepared revision pair");
-  const plan = parsePlan(pair.plan);
-  if (plan.kind !== "pr") throw new Error("Prepared revision pair requires a PR plan");
-  pair.plan = plan;
   return pair as PreparedPair;
 }
 
-/** Summarize paired timing and deterministic memory observations for one run or shard. */
 export function summarizeLocal(
   run: Pick<LocalRun, "protocol" | "samples" | "sampleCounts" | "memory" | "cases">,
 ): LocalSummary[] {
   if (run.protocol !== "paired-gbench-v1") throw new Error("Unsupported comparison protocol");
   const { samples, sampleCounts, memory, cases } = run;
-  const expectedKeyOrder = [...cases].sort().join("\n");
+  const expected = [...cases].sort().join("\n");
   if (
     !samples ||
     !sampleCounts ||
     !memory ||
     !cases.length ||
     new Set(cases).size !== cases.length ||
-    Object.keys(samples).sort().join("\n") !== expectedKeyOrder ||
-    Object.keys(sampleCounts).sort().join("\n") !== expectedKeyOrder ||
-    Object.keys(memory).sort().join("\n") !== expectedKeyOrder
+    Object.keys(samples).sort().join("\n") !== expected ||
+    Object.keys(sampleCounts).sort().join("\n") !== expected ||
+    Object.keys(memory).sort().join("\n") !== expected
   )
     throw new Error("Incomplete paired samples, memory observations, or budgets");
   return cases.map((id) => {
@@ -219,42 +219,46 @@ export function summarizeLocal(
       observations.some((s) => ![s.baseline, s.current].every((v) => Number.isFinite(v) && v > 0))
     )
       throw new Error(`Invalid paired sample budget or observation for ${id}`);
+    const pair = memory[id];
+    const peak = classifyMemoryDelta(
+      pair.baseline.peakBytes,
+      pair.current.peakBytes,
+      MEMORY_BYTES_FLOOR,
+    );
+    const retained = classifyMemoryDelta(
+      pair.baseline.retainedBytes,
+      pair.current.retainedBytes,
+      MEMORY_BYTES_FLOOR,
+    );
+    const alloc = classifyMemoryDelta(
+      pair.baseline.allocCount,
+      pair.current.allocCount,
+      MEMORY_ALLOCS_FLOOR,
+    );
     return {
       id,
       ...summarizeRatios(observations.map((s) => s.current / s.baseline)),
       baselineMedianNs: median(observations.map((s) => s.baseline)),
       currentMedianNs: median(observations.map((s) => s.current)),
-      memory: summarizeMemoryPair(memory[id]),
+      memory: {
+        baselinePeakBytes: pair.baseline.peakBytes,
+        currentPeakBytes: pair.current.peakBytes,
+        peakRatio: peak.ratio,
+        peakVerdict: peak.verdict,
+        baselineRetainedBytes: pair.baseline.retainedBytes,
+        currentRetainedBytes: pair.current.retainedBytes,
+        retainedRatio: retained.ratio,
+        retainedVerdict: retained.verdict,
+        baselineAllocCount: pair.baseline.allocCount,
+        currentAllocCount: pair.current.allocCount,
+        allocDelta: pair.current.allocCount - pair.baseline.allocCount,
+        allocVerdict: alloc.verdict,
+      },
     };
   });
 }
 
-export function isAnchorCase(id: string): boolean {
-  return id.startsWith("anchor/");
-}
-
-export function hasMemoryRegression(row: LocalSummary): boolean {
-  return (
-    row.memory.peakVerdict === "higher" ||
-    row.memory.retainedVerdict === "higher" ||
-    row.memory.allocVerdict === "higher"
-  );
-}
-
-export function hasMemoryImprovement(row: LocalSummary): boolean {
-  return (
-    !hasMemoryRegression(row) &&
-    (row.memory.peakVerdict === "lower" ||
-      row.memory.retainedVerdict === "lower" ||
-      row.memory.allocVerdict === "lower")
-  );
-}
-
-/** Single authoritative aggregate of per-case timing and memory verdicts for local and PR reports.
- *
- * `anchor/*` cases are retained in `rows` and `bySection` for visibility and relative speed,
- * while excluded from `pyvec`'s aggregate geometric means and regression verdicts.
- */
+/** Single authoritative aggregate of per-case timing and memory verdicts from one host run. */
 export function summarizeComparison(rows: LocalSummary[]) {
   if (!rows.length) throw new Error("Comparison summary requires at least one case");
   const ordered = rows.toSorted(
@@ -275,10 +279,6 @@ export function summarizeComparison(rows: LocalSummary[]) {
     .map((r) => r.memory.retainedRatio)
     .filter((v): v is number => v !== null && v > 0);
 
-  const timeGeo = geomean(metricRows.map((r) => r.ratio));
-  const peakGeo = peakRatios.length ? geomean(peakRatios) : 1;
-  const retainedGeo = retainedRatios.length ? geomean(retainedRatios) : 1;
-
   const byId = new Map(ordered.map((r) => [r.id, r]));
   const scanAnchor = byId.get("anchor/std-vector-scan/100000");
   const sortAnchor = byId.get("anchor/std-vector-sort/100000");
@@ -287,12 +287,6 @@ export function summarizeComparison(rows: LocalSummary[]) {
     if (!anchor || !target || target.currentMedianNs <= 0) return [];
     return [{ label, speed: anchor.currentMedianNs / target.currentMedianNs }];
   };
-  const relativeToStdVector = [
-    ...speedVs("scan/flat/100000", scanAnchor, "scan flat"),
-    ...speedVs("scan/paged/100000", scanAnchor, "scan paged"),
-    ...speedVs("scan/indirect-shuffled/100000", scanAnchor, "scan indirect"),
-    ...speedVs("reorder/sort-paged-note/100000", sortAnchor, "sort paged"),
-  ];
 
   const parts = [
     ...(slower.length ? [`${slower.length} slower`] : []),
@@ -309,10 +303,15 @@ export function summarizeComparison(rows: LocalSummary[]) {
     memHigher,
     memLower,
     regressions: slower.length + memHigher.length,
-    timeGeomean: timeGeo,
-    peakGeomean: peakGeo,
-    retainedGeomean: retainedGeo,
-    relativeToStdVector,
+    timeGeomean: geomean(metricRows.map((r) => r.ratio)),
+    peakGeomean: peakRatios.length ? geomean(peakRatios) : 1,
+    retainedGeomean: retainedRatios.length ? geomean(retainedRatios) : 1,
+    relativeToStdVector: [
+      ...speedVs("scan/flat/100000", scanAnchor, "scan flat"),
+      ...speedVs("scan/paged/100000", scanAnchor, "scan paged"),
+      ...speedVs("scan/indirect-shuffled/100000", scanAnchor, "scan indirect"),
+      ...speedVs("reorder/sort-paged-note/100000", sortAnchor, "sort paged"),
+    ],
     headline: parts.join(", ") || "no regression alert",
   };
 }

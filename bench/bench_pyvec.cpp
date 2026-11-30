@@ -10,6 +10,7 @@
 #include <deque>
 #include <memory>
 #include <new>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -24,19 +25,21 @@
 namespace {
 
 struct AllocHeader {
-    void*       raw_base;
-    std::size_t size;
+    void*         raw_base;
+    std::size_t   size;
+    std::uint64_t epoch;
 };
 
 struct MemoryStats {
-    bool         active          = false;
-    std::int64_t live_bytes      = 0;
-    std::int64_t peak_bytes      = 0;
-    std::int64_t alloc_bytes     = 0;
-    std::int64_t alloc_count     = 0;
-    std::int64_t retained_bytes  = 0;
-    std::int64_t retained_allocs = 0;
-    std::int64_t live_allocs     = 0;
+    std::uint64_t epoch           = 0;   // 0 = inactive; >0 = active MemoryScope epoch
+    std::uint64_t next_epoch      = 1;
+    std::int64_t  live_bytes      = 0;
+    std::int64_t  peak_bytes      = 0;
+    std::int64_t  alloc_bytes     = 0;
+    std::int64_t  alloc_count     = 0;
+    std::int64_t  retained_bytes  = 0;
+    std::int64_t  retained_allocs = 0;
+    std::int64_t  live_allocs     = 0;
 };
 
 [[nodiscard]] MemoryStats& memory_stats() noexcept {
@@ -51,14 +54,15 @@ struct MemoryStats {
     void*             raw       = std::malloc(total);   // NOLINT(cppcoreguidelines-owning-memory)
     if (raw == nullptr) { return nullptr; }
 
+    auto&      stats     = memory_stats();
     const auto raw_addr  = reinterpret_cast<std::uintptr_t>(raw);
     const auto user_addr = (raw_addr + sizeof(AllocHeader) + eff_align - 1) & ~(eff_align - 1);
     auto*      header    = reinterpret_cast<AllocHeader*>(user_addr - sizeof(AllocHeader));
     header->raw_base     = raw;
     header->size         = request;
+    header->epoch        = stats.epoch;
 
-    auto& stats = memory_stats();
-    if (stats.active) {
+    if (stats.epoch != 0) {
         stats.live_bytes += static_cast<std::int64_t>(request);
         stats.alloc_bytes += static_cast<std::int64_t>(request);
         ++stats.alloc_count;
@@ -73,10 +77,13 @@ void tracked_free(void* ptr) noexcept {
     const auto  user_addr = reinterpret_cast<std::uintptr_t>(ptr);
     const auto* header    = reinterpret_cast<const AllocHeader*>(user_addr - sizeof(AllocHeader));
     const auto  size      = header->size;
+    const auto  epoch     = header->epoch;
     void*       raw       = header->raw_base;
 
     auto& stats = memory_stats();
-    if (stats.active) {
+    // Only deduct frees of blocks allocated inside this MemoryScope epoch so releasing
+    // an untracked setup buffer never cancels out newly retained storage.
+    if (stats.epoch != 0 && epoch == stats.epoch) {
         stats.live_bytes -= static_cast<std::int64_t>(size);
         --stats.live_allocs;
     }
@@ -135,17 +142,18 @@ void operator delete[](void* ptr, std::align_val_t, const std::nothrow_t&) noexc
 
 namespace {
 
-// Single owner of memory-tracking start/snapshot/publish; compiles to a no-op
-// in the uninstrumented timing binary `pyvec_bench`.
+// Epoch-scoped heap counter; compiles to a no-op in the uninstrumented timing binary.
 class MemoryScope {
 public:
     explicit MemoryScope(benchmark::State& state, std::size_t elem_count) noexcept :
         state_(state), elem_count_(elem_count) {
 #if defined(PYVEC_BENCH_TRACK_MEMORY)
         benchmark::ClobberMemory();
-        auto& stats  = memory_stats();
-        stats        = MemoryStats{};
-        stats.active = true;
+        auto&      stats = memory_stats();
+        const auto next  = stats.next_epoch++;
+        stats            = MemoryStats{};
+        stats.next_epoch = next + 1;
+        stats.epoch      = next;
         benchmark::ClobberMemory();
 #else
         (void)state_;
@@ -157,7 +165,7 @@ public:
 #if defined(PYVEC_BENCH_TRACK_MEMORY)
         benchmark::ClobberMemory();
         auto& stats                        = memory_stats();
-        stats.active                       = false;
+        stats.epoch                        = 0;
         stats.retained_bytes               = std::max<std::int64_t>(0, stats.live_bytes);
         stats.retained_allocs              = std::max<std::int64_t>(0, stats.live_allocs);
         state_.counters["peak_bytes"]      = static_cast<double>(stats.peak_bytes);
@@ -178,7 +186,7 @@ public:
 
     ~MemoryScope() {
 #if defined(PYVEC_BENCH_TRACK_MEMORY)
-        if (!published_) { memory_stats().active = false; }
+        if (!published_) { memory_stats().epoch = 0; }
 #endif
     }
 
@@ -200,8 +208,7 @@ static_assert(std::is_trivially_destructible_v<Note> && sizeof(Note) <= 64);
 
 struct Record {
     std::array<std::uint64_t, 12> words{};
-
-    [[nodiscard]] std::uint64_t key() const noexcept { return words[0]; }
+    [[nodiscard]] std::uint64_t   key() const noexcept { return words[0]; }
 };
 
 static_assert(std::is_trivially_destructible_v<Record> && sizeof(Record) > 64);
@@ -274,9 +281,6 @@ template<typename T, typename MakeHandle>
     return handles;
 }
 
-// -----------------------------------------------------------------------------
-// Reusable benchmark primitives: each owns timing, MemoryScope, and item counts
-// -----------------------------------------------------------------------------
 template<typename BuildSeq, typename ReadElem>
 void bench_scan(benchmark::State& state, std::size_t n, BuildSeq build_seq, ReadElem read_elem) {
     const auto  values = make_notes(n);
@@ -292,23 +296,6 @@ void bench_scan(benchmark::State& state, std::size_t n, BuildSeq build_seq, Read
     state.SetItemsProcessed(state.iterations() * static_cast<std::int64_t>(n));
 }
 
-template<typename MakeData, typename BuildSeq, typename SortFn>
-void bench_sort(
-    benchmark::State& state, std::size_t n, MakeData make_data, BuildSeq build_seq, SortFn sort_fn
-) {
-    const auto base = make_data(n);
-    for (auto _ : state) {
-        state.PauseTiming();
-        auto seq = build_seq(base);
-        state.ResumeTiming();
-        MemoryScope mem(state, n);
-        sort_fn(seq);
-        mem.publish();
-        benchmark::DoNotOptimize(seq);
-    }
-    state.SetItemsProcessed(state.iterations() * static_cast<std::int64_t>(n));
-}
-
 template<typename MakeResult>
 void bench_construct(benchmark::State& state, std::size_t n, MakeResult make_result) {
     for (auto _ : state) {
@@ -320,23 +307,26 @@ void bench_construct(benchmark::State& state, std::size_t n, MakeResult make_res
     state.SetItemsProcessed(state.iterations() * static_cast<std::int64_t>(n));
 }
 
+// Isolates both setup and target destruction outside the timed region.
 template<typename Prepare, typename Mutate>
 void bench_mutate(benchmark::State& state, std::size_t items, Prepare prepare, Mutate mutate) {
+    using Target = decltype(prepare());
     for (auto _ : state) {
         state.PauseTiming();
-        auto target = prepare();
+        std::optional<Target> target;
+        target.emplace(prepare());
         state.ResumeTiming();
         MemoryScope mem(state, items);
-        mutate(target);
+        mutate(*target);
         mem.publish();
-        benchmark::DoNotOptimize(target);
+        benchmark::DoNotOptimize(*target);
+        state.PauseTiming();
+        target.reset();
+        state.ResumeTiming();
     }
     state.SetItemsProcessed(state.iterations() * static_cast<std::int64_t>(items));
 }
 
-// -----------------------------------------------------------------------------
-// Concrete benchmark registration (16 PR cases + 25 baseline cases)
-// -----------------------------------------------------------------------------
 void register_all_benchmarks() {
     auto add = [](const std::string& name, auto fn) {
         benchmark::RegisterBenchmark(name, std::move(fn))->Unit(benchmark::kNanosecond);
@@ -348,8 +338,11 @@ void register_all_benchmarks() {
     const auto ptr_note_less = [](const auto& a, const auto& b) { return a->time < b->time; };
     const auto rec_less      = [](const Record& a, const Record& b) { return a.key() < b.key(); };
     const auto ptr_rec_less  = [](const auto& a, const auto& b) { return a->key() < b->key(); };
+    const auto pin_note      = [](const Note& v) { return pyvec::make_pinned<Note>(v); };
+    const auto share_note    = [](const Note& v) { return std::make_shared<Note>(v); };
+    const auto share_rec     = [](const Record& v) { return std::make_shared<Record>(v); };
 
-    // --- PR regression suite (16 high-signal cases across 6 groups) ---
+    // --- PR regression suite (16 pyvec cases + 2 std::vector<Note> anchors) ---
     add("scan/flat/100000",
         [=](benchmark::State& s) { bench_scan(s, 100'000, make_flat<Note>, note_time); });
     add("scan/paged/100000",
@@ -357,11 +350,9 @@ void register_all_benchmarks() {
     add("scan/indirect-shuffled/100000",
         [=](benchmark::State& s) { bench_scan(s, 100'000, make_indirect_shuffled, note_time); });
 
-    add("alloc/make-pinned/100000", [](benchmark::State& s) {
+    add("alloc/make-pinned/100000", [=](benchmark::State& s) {
         const auto values = make_notes(100'000);
-        bench_construct(s, values.size(), [&] {
-            return make_handles(values, [](const Note& v) { return pyvec::make_pinned<Note>(v); });
-        });
+        bench_construct(s, values.size(), [&] { return make_handles(values, pin_note); });
     });
     add("alloc/promote-note/100000", [](benchmark::State& s) {
         const auto values = make_notes(100'000);
@@ -388,10 +379,8 @@ void register_all_benchmarks() {
         );
     });
 
-    add("handles/extend-shared/50000", [](benchmark::State& s) {
-        const auto handles = make_handles(make_notes(50'000), [](const Note& v) {
-            return pyvec::make_pinned<Note>(v);
-        });
+    add("handles/extend-shared/50000", [=](benchmark::State& s) {
+        const auto handles = make_handles(make_notes(50'000), pin_note);
         bench_construct(s, handles.size(), [&] {
             pyvec::PyVec<Note> seq;
             seq.extend_shared(handles);
@@ -404,11 +393,9 @@ void register_all_benchmarks() {
             return seq.slice_shared(pyvec::Slice{10'000, 50'000, 1});
         });
     });
-    add("handles/replace-slice/50000", [](benchmark::State& s) {
+    add("handles/replace-slice/50000", [=](benchmark::State& s) {
         const auto base         = make_notes(50'000);
-        const auto replacements = make_handles(make_notes(10'000, 7), [](const Note& v) {
-            return pyvec::make_pinned<Note>(v);
-        });
+        const auto replacements = make_handles(make_notes(10'000, 7), pin_note);
         bench_mutate(
             s,
             10'000,
@@ -420,21 +407,18 @@ void register_all_benchmarks() {
     });
 
     add("reorder/sort-paged-note/100000", [=](benchmark::State& s) {
-        bench_sort(
+        const auto base = make_notes(100'000);
+        bench_mutate(
             s,
-            100'000,
-            [](std::size_t n) { return make_notes(n); },
-            make_paged<Note>,
+            base.size(),
+            [&] { return make_paged(base); },
             [=](auto& seq) { seq.sort(note_less); }
         );
     });
     add("reorder/sort-paged-record/20000", [=](benchmark::State& s) {
-        bench_sort(
-            s,
-            20'000,
-            [](std::size_t n) { return make_records(n); },
-            make_paged<Record>,
-            [=](auto& seq) { seq.sort(rec_less); }
+        const auto base = make_records(20'000);
+        bench_mutate(
+            s, base.size(), [&] { return make_paged(base); }, [=](auto& seq) { seq.sort(rec_less); }
         );
     });
 
@@ -450,10 +434,8 @@ void register_all_benchmarks() {
             }
         );
     });
-    add("mutate/churn-indirect/20000", [](benchmark::State& s) {
-        const auto handles = make_handles(make_notes(20'000), [](const Note& v) {
-            return pyvec::make_pinned<Note>(v);
-        });
+    add("mutate/churn-indirect/20000", [=](benchmark::State& s) {
+        const auto handles = make_handles(make_notes(20'000), pin_note);
         bench_mutate(
             s,
             4'000,
@@ -495,21 +477,20 @@ void register_all_benchmarks() {
         });
     });
 
-    // --- std::vector<Note> baseline anchor carried in PR runs ---
     add("anchor/std-vector-scan/100000", [=](benchmark::State& s) {
         bench_scan(s, 100'000, [](const auto& v) { return std::vector<Note>(v); }, note_time);
     });
     add("anchor/std-vector-sort/100000", [=](benchmark::State& s) {
-        bench_sort(
+        const auto base = make_notes(100'000);
+        bench_mutate(
             s,
-            100'000,
-            [](std::size_t n) { return make_notes(n); },
-            [](const auto& v) { return v; },
+            base.size(),
+            [&] { return base; },
             [=](auto& seq) { std::stable_sort(seq.begin(), seq.end(), note_less); }
         );
     });
 
-    // --- Baseline comparisons (single representative size per workload) ---
+    // --- Local container baseline comparisons ---
     add("baseline/scan-note/std-vector/100000", [=](benchmark::State& s) {
         bench_scan(s, 100'000, [](const auto& v) { return std::vector<Note>(v); }, note_time);
     });
@@ -523,12 +504,7 @@ void register_all_benchmarks() {
     });
     add("baseline/scan-note/std-vector-shared/100000", [=](benchmark::State& s) {
         bench_scan(
-            s,
-            100'000,
-            [](const auto& v) {
-                return make_handles(v, [](const Note& x) { return std::make_shared<Note>(x); });
-            },
-            ptr_note_time
+            s, 100'000, [=](const auto& v) { return make_handles(v, share_note); }, ptr_note_time
         );
     });
     add("baseline/scan-note/pyvec-flat/100000",
@@ -541,17 +517,13 @@ void register_all_benchmarks() {
     add("baseline/scan-note/pyvec-indirect-shuffled/100000",
         [=](benchmark::State& s) { bench_scan(s, 100'000, make_indirect_shuffled, note_time); });
 
-    add("baseline/construct-handle/pyvec-pinned/100000", [](benchmark::State& s) {
+    add("baseline/construct-handle/pyvec-pinned/100000", [=](benchmark::State& s) {
         const auto values = make_notes(100'000);
-        bench_construct(s, values.size(), [&] {
-            return make_handles(values, [](const Note& v) { return pyvec::make_pinned<Note>(v); });
-        });
+        bench_construct(s, values.size(), [&] { return make_handles(values, pin_note); });
     });
-    add("baseline/construct-handle/std-make-shared/100000", [](benchmark::State& s) {
+    add("baseline/construct-handle/std-make-shared/100000", [=](benchmark::State& s) {
         const auto values = make_notes(100'000);
-        bench_construct(s, values.size(), [&] {
-            return make_handles(values, [](const Note& v) { return std::make_shared<Note>(v); });
-        });
+        bench_construct(s, values.size(), [&] { return make_handles(values, share_note); });
     });
 
     add("baseline/push-back-note/std-vector/100000", [](benchmark::State& s) {
@@ -584,109 +556,86 @@ void register_all_benchmarks() {
             return seq;
         });
     });
-    add("baseline/push-back-note/std-vector-shared/100000", [](benchmark::State& s) {
+    add("baseline/push-back-note/std-vector-shared/100000", [=](benchmark::State& s) {
         const auto values = make_notes(100'000);
-        bench_construct(s, values.size(), [&] {
-            return make_handles(values, [](const Note& v) { return std::make_shared<Note>(v); });
-        });
+        bench_construct(s, values.size(), [&] { return make_handles(values, share_note); });
     });
 
     add("baseline/sort-note/std-vector/100000", [=](benchmark::State& s) {
-        bench_sort(
+        const auto base = make_notes(100'000);
+        bench_mutate(
             s,
-            100'000,
-            [](std::size_t n) { return make_notes(n); },
-            [](const auto& v) { return v; },
+            base.size(),
+            [&] { return base; },
             [=](auto& seq) { std::stable_sort(seq.begin(), seq.end(), note_less); }
         );
     });
     add("baseline/sort-note/pyvec-flat/100000", [=](benchmark::State& s) {
-        bench_sort(
-            s,
-            100'000,
-            [](std::size_t n) { return make_notes(n); },
-            make_flat<Note>,
-            [=](auto& seq) { seq.sort(note_less); }
+        const auto base = make_notes(100'000);
+        bench_mutate(
+            s, base.size(), [&] { return make_flat(base); }, [=](auto& seq) { seq.sort(note_less); }
         );
     });
     add("baseline/sort-note/pyvec-paged/100000", [=](benchmark::State& s) {
-        bench_sort(
+        const auto base = make_notes(100'000);
+        bench_mutate(
             s,
-            100'000,
-            [](std::size_t n) { return make_notes(n); },
-            make_paged<Note>,
+            base.size(),
+            [&] { return make_paged(base); },
             [=](auto& seq) { seq.sort(note_less); }
         );
     });
     add("baseline/sort-note/std-vector-shared/100000", [=](benchmark::State& s) {
-        bench_sort(
+        const auto base = make_handles(make_notes(100'000), share_note);
+        bench_mutate(
             s,
-            100'000,
-            [](std::size_t n) {
-                return make_handles(make_notes(n), [](const Note& v) {
-                    return std::make_shared<Note>(v);
-                });
-            },
-            [](const auto& v) { return v; },
+            base.size(),
+            [&] { return base; },
             [=](auto& seq) { std::stable_sort(seq.begin(), seq.end(), ptr_note_less); }
         );
     });
 
     add("baseline/sort-record/std-vector/20000", [=](benchmark::State& s) {
-        bench_sort(
+        const auto base = make_records(20'000);
+        bench_mutate(
             s,
-            20'000,
-            [](std::size_t n) { return make_records(n); },
-            [](const auto& v) { return v; },
+            base.size(),
+            [&] { return base; },
             [=](auto& seq) { std::stable_sort(seq.begin(), seq.end(), rec_less); }
         );
     });
     add("baseline/sort-record/pyvec-flat/20000", [=](benchmark::State& s) {
-        bench_sort(
-            s,
-            20'000,
-            [](std::size_t n) { return make_records(n); },
-            make_flat<Record>,
-            [=](auto& seq) { seq.sort(rec_less); }
+        const auto base = make_records(20'000);
+        bench_mutate(
+            s, base.size(), [&] { return make_flat(base); }, [=](auto& seq) { seq.sort(rec_less); }
         );
     });
     add("baseline/sort-record/pyvec-paged/20000", [=](benchmark::State& s) {
-        bench_sort(
-            s,
-            20'000,
-            [](std::size_t n) { return make_records(n); },
-            make_paged<Record>,
-            [=](auto& seq) { seq.sort(rec_less); }
+        const auto base = make_records(20'000);
+        bench_mutate(
+            s, base.size(), [&] { return make_paged(base); }, [=](auto& seq) { seq.sort(rec_less); }
         );
     });
     add("baseline/sort-record/std-vector-shared/20000", [=](benchmark::State& s) {
-        bench_sort(
+        const auto base = make_handles(make_records(20'000), share_rec);
+        bench_mutate(
             s,
-            20'000,
-            [](std::size_t n) {
-                return make_handles(make_records(n), [](const Record& v) {
-                    return std::make_shared<Record>(v);
-                });
-            },
-            [](const auto& v) { return v; },
+            base.size(),
+            [&] { return base; },
             [=](auto& seq) { std::stable_sort(seq.begin(), seq.end(), ptr_rec_less); }
         );
     });
 
-    add("baseline/append-shared/std-vector-shared/50000", [](benchmark::State& s) {
-        const auto handles = make_handles(make_notes(50'000), [](const Note& v) {
-            return pyvec::make_pinned<Note>(v);
-        });
+    add("baseline/append-shared/std-vector-shared/50000", [=](benchmark::State& s) {
+        const auto handles = make_handles(make_notes(50'000), pin_note);
         bench_construct(s, handles.size(), [&] {
             std::vector<std::shared_ptr<Note>> seq;
             seq.insert(seq.end(), handles.begin(), handles.end());
             return seq;
         });
     });
-    add("baseline/append-shared/pyvec-extend-shared/50000", [](benchmark::State& s) {
-        const auto handles = make_handles(make_notes(50'000), [](const Note& v) {
-            return pyvec::make_pinned<Note>(v);
-        });
+    add("baseline/append-shared/pyvec-extend-shared/50000", [=](benchmark::State& s) {
+        const auto handles = make_handles(make_notes(50'000), pin_note);
         bench_construct(s, handles.size(), [&] {
             pyvec::PyVec<Note> seq;
             seq.extend_shared(handles);
@@ -694,10 +643,8 @@ void register_all_benchmarks() {
         });
     });
 
-    add("baseline/slice-shared/std-vector-shared/100000", [](benchmark::State& s) {
-        const auto seq = make_handles(make_notes(100'000), [](const Note& v) {
-            return std::make_shared<Note>(v);
-        });
+    add("baseline/slice-shared/std-vector-shared/100000", [=](benchmark::State& s) {
+        const auto seq = make_handles(make_notes(100'000), share_note);
         bench_construct(s, 50'000, [&] {
             return std::vector<std::shared_ptr<Note>>(seq.begin() + 10'000, seq.begin() + 60'000);
         });

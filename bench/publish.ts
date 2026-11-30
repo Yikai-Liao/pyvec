@@ -1,38 +1,65 @@
 // SPDX-License-Identifier: MIT
 
-import { appendFile } from "node:fs/promises";
+import { appendFile, readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { context as defaultContext, getOctokit } from "@actions/github";
-import { formatBytes } from "../format.ts";
 import {
   type ComparisonSummary,
+  formatBytes,
   hasMemoryImprovement,
   hasMemoryRegression,
   isAnchorCase,
-} from "../local/model.ts";
+  type LocalRun,
+  readPrepared,
+  summarizeComparison,
+  summarizeLocal,
+} from "./model.ts";
+import { formatChange } from "./plot/annotations.ts";
 import {
   renderAnchorLine,
   renderComparisonTable,
   renderMemoryChangesSvg,
   renderTimeChangesSvg,
-} from "../local/report.ts";
-import { formatChange } from "../plot/annotations.ts";
-import { type PairedSource, readPairedShards } from "./paired.ts";
+} from "./report.ts";
 
 export type GitHub = ReturnType<typeof getOctokit>;
 export type ActionContext = Pick<typeof defaultContext, "repo" | "serverUrl" | "runId">;
 
-export const BENCHMARK_CHECK = "Benchmarks";
+const CHECK_NAME = "Benchmarks";
 const COMMENT_MARKER = "pyvec-bench-report";
 const IMAGE_BRANCH = "benchmark-images";
-
 const shortSha = (sha: string) => sha.slice(0, 7);
-const commentTag = (sha: string) => `<!-- ${COMMENT_MARKER} sha=${sha} -->`;
 
-function workflowUrl(ctx: ActionContext) {
-  return `${ctx.serverUrl}/${ctx.repo.owner}/${ctx.repo.repo}/actions/runs/${ctx.runId}`;
+/** Validate the single-runner measurement against `prepared.json` and summarize it. */
+export async function readValidatedMeasurement(options: {
+  prepared: string;
+  measurement: string;
+  hash: string;
+  baseHash: string;
+}): Promise<ComparisonSummary> {
+  const ref = await readPrepared(options.prepared);
+  if (ref.head !== options.hash || ref.baseline !== options.baseHash || ref.dirty)
+    throw new Error("Expected this run's clean unmeasured prepared pair");
+  const run = JSON.parse(
+    await readFile(join(options.measurement, "local.json"), "utf8"),
+  ) as LocalRun;
+  if (
+    run.schema !== 1 ||
+    run.kind !== "revision-run" ||
+    run.protocol !== "paired-gbench-v1" ||
+    run.host.aslr !== "disabled" ||
+    run.dirty ||
+    run.head !== options.hash ||
+    run.baseline !== options.baseHash ||
+    JSON.stringify(run.cases) !== JSON.stringify(ref.cases) ||
+    JSON.stringify(run.source) !== JSON.stringify(ref.source) ||
+    JSON.stringify(run.binaries) !== JSON.stringify(ref.binaries) ||
+    JSON.stringify(run.builds) !== JSON.stringify(ref.builds)
+  )
+    throw new Error("Measurement artifact does not match this run's prepared revision pair");
+  return summarizeComparison(summarizeLocal(run));
 }
 
-/** Upload standalone SVGs to an orphan `benchmark-images` branch and return immutable raw URLs. */
 async function publishImages(options: {
   github: GitHub;
   ctx: ActionContext;
@@ -41,7 +68,6 @@ async function publishImages(options: {
   images: { name: string; svg: string }[];
 }): Promise<Record<string, string>> {
   const { github, ctx, hash, prNumber, images } = options;
-  if (!images.length) return {};
   const repo = ctx.repo;
   const ref = `refs/heads/${IMAGE_BRANCH}`;
   const directory = prNumber ? `pr-${prNumber}` : `run-${shortSha(hash)}`;
@@ -105,7 +131,7 @@ async function publishImages(options: {
   }
 }
 
-/** Render the PR Markdown body shared by Check Run, PR comment, and Job Summary. */
+/** Render the PR Markdown shared by Check Run, PR comment, and Job Summary. */
 export function renderPrMarkdown(options: {
   summary: ComparisonSummary;
   hash: string;
@@ -130,9 +156,8 @@ export function renderPrMarkdown(options: {
     out.push("", "> [!CAUTION]");
     if (summary.slower.length) {
       out.push(`> **${summary.slower.length} cases slower** (99% interval > +5%):`);
-      for (const row of summary.slower.slice(0, 3)) {
+      for (const row of summary.slower.slice(0, 3))
         out.push(`> - \`${row.id}\`: **${formatChange(row.ratio - 1)}**`);
-      }
     }
     if (summary.memHigher.length) {
       out.push(`> **${summary.memHigher.length} cases increased heap memory / allocations**:`);
@@ -145,16 +170,16 @@ export function renderPrMarkdown(options: {
   }
 
   if (summary.faster.length || summary.memLower.length) {
-    const highlights: string[] = [];
-    if (summary.faster.length) {
-      const best = summary.faster[0];
-      highlights.push(
-        `**${summary.faster.length} cases faster** (best: \`${best.id}\` **${formatChange(best.ratio - 1)}**)`,
-      );
-    }
-    if (summary.memLower.length) {
-      highlights.push(`**${summary.memLower.length} cases reduced heap memory**`);
-    }
+    const highlights = [
+      ...(summary.faster.length
+        ? [
+            `**${summary.faster.length} cases faster** (best: \`${summary.faster[0].id}\` **${formatChange(summary.faster[0].ratio - 1)}**)`,
+          ]
+        : []),
+      ...(summary.memLower.length
+        ? [`**${summary.memLower.length} cases reduced heap memory**`]
+        : []),
+    ];
     out.push("", "> [!TIP]", `> ${highlights.join(" · ")}.`);
   }
 
@@ -180,17 +205,16 @@ export function renderPrMarkdown(options: {
     renderComparisonTable(summary.rows),
     "",
     "</details>",
+    "",
+    `<sub>${[
+      `\`${shortSha(hash)}\` vs \`${baseRef}\` (\`${shortSha(baseHash)}\`)`,
+      `Time geomean ${formatChange(summary.timeGeomean - 1)}`,
+      `Peak heap ${formatChange(summary.peakGeomean - 1)}`,
+      `Retained heap ${formatChange(summary.retainedGeomean - 1)}`,
+      `[Run](${runUrl})`,
+      ...(options.imagesUnavailable ? ["Images unavailable"] : []),
+    ].join(" · ")}</sub>`,
   );
-
-  const footer = [
-    `\`${shortSha(hash)}\` vs \`${baseRef}\` (\`${shortSha(baseHash)}\`)`,
-    `Time geomean ${formatChange(summary.timeGeomean - 1)}`,
-    `Peak heap ${formatChange(summary.peakGeomean - 1)}`,
-    `Retained heap ${formatChange(summary.retainedGeomean - 1)}`,
-    `[Run](${runUrl})`,
-    ...(options.imagesUnavailable ? ["Images unavailable"] : []),
-  ];
-  out.push("", `<sub>${footer.join(" · ")}</sub>`);
   return out.join("\n");
 }
 
@@ -219,7 +243,7 @@ async function upsertPrComment(options: {
     (c) =>
       c.user?.login === "github-actions[bot]" && c.body?.includes(`<!-- ${COMMENT_MARKER} sha=`),
   );
-  const tag = commentTag(hash);
+  const tag = `<!-- ${COMMENT_MARKER} sha=${hash} -->`;
   const full = `${tag}\n${body}`;
   const same = comments.find((c) => c.body?.startsWith(tag));
   if (same) {
@@ -236,9 +260,12 @@ async function upsertPrComment(options: {
   }
 }
 
-export interface PublishPrOptions extends PairedSource {
+/** Validate the PR run, publish SVGs/Check Run/PR comment (same-repo PRs), and write Job Summary. */
+export async function publishPrReport(options: {
   prepared: string;
-  artifacts: string;
+  measurement: string;
+  hash: string;
+  baseHash: string;
   baseRef?: string;
   prNumber?: string;
   publish?: boolean;
@@ -247,22 +274,19 @@ export interface PublishPrOptions extends PairedSource {
   github?: GitHub;
   ctx?: ActionContext;
   log?: (msg: string) => void;
-}
-
-/** Validate PR shards, render time + memory SVGs, publish check/comment, and write step summary. */
-export async function publishPrReport(options: PublishPrOptions) {
+}) {
   const baseRef = options.baseRef ?? "main";
   const publish = Boolean(options.publish);
   const ctx = options.ctx ?? defaultContext;
   const github = options.github ?? getOctokit(options.token || "read-only");
   const log = options.log ?? ((msg: string) => console.error(msg));
-  const runUrl = workflowUrl(ctx);
+  const runUrl = `${ctx.serverUrl}/${ctx.repo.owner}/${ctx.repo.repo}/actions/runs/${ctx.runId}`;
 
   const checkId = publish
     ? (
         await github.rest.checks.create({
           ...ctx.repo,
-          name: BENCHMARK_CHECK,
+          name: CHECK_NAME,
           head_sha: options.hash,
           external_id: String(ctx.runId),
           status: "in_progress",
@@ -274,12 +298,7 @@ export async function publishPrReport(options: PublishPrOptions) {
   let summary: ComparisonSummary | undefined;
   let failureReason = "";
   try {
-    const validated = await readPairedShards(
-      options.artifacts,
-      { hash: options.hash, baseHash: options.baseHash },
-      options.prepared,
-    );
-    summary = validated.summary;
+    summary = await readValidatedMeasurement(options);
   } catch (error) {
     failureReason = error instanceof Error ? error.message : String(error);
   }

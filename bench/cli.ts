@@ -4,29 +4,23 @@ import { access } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Command, InvalidArgumentError } from "commander";
-import { z } from "zod";
-import { renderBaselineReport } from "./baselines/report.ts";
-import { runBaselines } from "./baselines/runner.ts";
-import { renderLocalReport } from "./local/report.ts";
-import { compareLocal, comparePrepared } from "./local/runner.ts";
-import { type BaselinePlan, loadPlan, type PrPlan, resolvePlanCases } from "./plan.ts";
-import { PR_SHARDS } from "./pr/paired.ts";
-import { publishPrReport } from "./pr/publish.ts";
+import { PR_PRESETS, resolveBaselineCases, resolvePrCases } from "./catalog.ts";
 import { repositoryRoot, resultDirectory, runTask } from "./process.ts";
+import { publishPrReport } from "./publish.ts";
+import { renderBaselineReport, renderLocalReport } from "./report.ts";
+import { compareLocal, comparePrepared, runBaselines } from "./runner.ts";
 
-const cpuListSchema = z
-  .string()
-  .regex(/^\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*$/)
-  .refine((value) =>
-    value.split(",").every((part) => {
-      const [first, last = first] = part.split("-").map(Number);
-      return Number.isSafeInteger(first) && Number.isSafeInteger(last) && first <= last;
-    }),
-  );
-
-function parseCpuList(value: string) {
-  if (!cpuListSchema.safeParse(value).success)
+/** Parse a Linux `taskset -c` CPU list such as `0`, `0-3`, or `0,2-3`. */
+export function parseCpuList(value: string): string {
+  if (!/^\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*$/.test(value))
     throw new InvalidArgumentError("expected a Linux CPU list such as 0 or 0-3");
+  for (const part of value.split(",")) {
+    const bounds = part.split("-").map(Number);
+    const first = bounds[0];
+    const last = bounds.length === 2 ? bounds[1] : first;
+    if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || first > last)
+      throw new InvalidArgumentError(`invalid CPU range: ${part}`);
+  }
   return value;
 }
 
@@ -36,7 +30,7 @@ function parseList(value: string) {
   return items;
 }
 
-function parsePositiveInt(min = 1) {
+function parseIntMin(min: number) {
   return (value: string) => {
     const n = Number(value);
     if (!Number.isSafeInteger(n) || n < min)
@@ -45,14 +39,9 @@ function parsePositiveInt(min = 1) {
   };
 }
 
-function parseShard(value: string) {
-  const match = /^(\d+)\/(\d+)$/.exec(value);
-  if (!match) throw new InvalidArgumentError("expected <index>/<count>, e.g. 1/2");
-  const index = Number(match[1]);
-  const count = Number(match[2]);
-  if (index < 1 || count < 1 || index > count)
-    throw new InvalidArgumentError("shard index must be between 1 and count");
-  return { index, count };
+function parsePreset(value: string): keyof typeof PR_PRESETS {
+  if (value in PR_PRESETS) return value as keyof typeof PR_PRESETS;
+  throw new InvalidArgumentError(`expected one of: ${Object.keys(PR_PRESETS).join(", ")}`);
 }
 
 const exists = (path: string) =>
@@ -61,7 +50,6 @@ const exists = (path: string) =>
     (error: NodeJS.ErrnoException) => (error.code === "ENOENT" ? false : Promise.reject(error)),
   );
 
-/** Construct the pyvec benchmark CLI without side effects. */
 export function createProgram() {
   const program = new Command()
     .name("bun run bench")
@@ -70,29 +58,44 @@ export function createProgram() {
     .exitOverride();
 
   program
-    .command("list [plan]")
-    .description("Print resolved benchmark case IDs for a plan (default: pr)")
+    .command("list [preset]")
+    .description("Print resolved benchmark case IDs (smoke|local|pr|baselines)")
     .option("--groups <ids>", "comma-separated PR groups", parseList)
-    .option("--filter <regex>", "regex filter over case IDs")
-    .action(async (planName: string | undefined, opts: { groups?: string[]; filter?: string }) => {
-      const plan = await loadPlan(planName ?? "pr", { groups: opts.groups, filter: opts.filter });
-      console.log(JSON.stringify({ plan: plan.kind, cases: resolvePlanCases(plan) }, null, 2));
+    .option("--filter <regex>", "regex filter over PR case IDs")
+    .action((preset: string | undefined, opts: { groups?: string[]; filter?: string }) => {
+      if (preset === "baselines") {
+        console.log(
+          JSON.stringify({ preset: "baselines", cases: resolveBaselineCases() }, null, 2),
+        );
+        return;
+      }
+      const p = parsePreset(preset ?? "pr");
+      console.log(
+        JSON.stringify(
+          {
+            preset: p,
+            cases: resolvePrCases({ preset: p, groups: opts.groups, filter: opts.filter }),
+          },
+          null,
+          2,
+        ),
+      );
     });
 
   program
     .command("compare [revision]")
     .description("Compare working tree against a git revision (default: HEAD) for time and memory")
-    .option("--plan <name-or-file>", "preset (smoke/local/pr) or TOML/JSON file", "local")
+    .option("--plan <preset>", "preset (smoke|local|pr)", parsePreset, "local")
     .option("--groups <ids>", "comma-separated PR groups", parseList)
     .option("--filter <regex>", "regex filter over case IDs")
-    .option("--samples <n>", "paired AB/BA samples per case (>= 10)", parsePositiveInt(10))
+    .option("--samples <n>", "paired AB/BA samples per case (>= 10)", parseIntMin(10))
     .option("--cpu <list>", "pin timing to Linux CPU list", parseCpuList)
     .option("--out <directory>", "new output directory")
     .action(
       async (
         revision: string | undefined,
         opts: {
-          plan: string;
+          plan: keyof typeof PR_PRESETS;
           groups?: string[];
           filter?: string;
           samples?: number;
@@ -100,21 +103,21 @@ export function createProgram() {
           out?: string;
         },
       ) => {
-        const plan = await loadPlan(opts.plan, {
-          groups: opts.groups,
-          filter: opts.filter,
-          samples: opts.samples,
-        });
-        if (plan.kind !== "pr") throw new InvalidArgumentError("compare requires a PR plan");
         const root = await repositoryRoot();
         const out = resultDirectory(root, opts.out);
+        const cases = resolvePrCases({
+          preset: opts.plan,
+          groups: opts.groups,
+          filter: opts.filter,
+        });
         await runTask(out, Boolean(program.opts().verbose), () =>
           compareLocal({
             root,
             baseline: revision ?? "HEAD",
-            plan: plan as PrPlan,
-            out,
+            cases,
+            samples: opts.samples,
             cpu: opts.cpu,
+            out,
           }),
         );
       },
@@ -123,29 +126,22 @@ export function createProgram() {
   program
     .command("baselines")
     .description("Compare PyVec modes against std::vector, std::deque, and std::vector<shared_ptr>")
-    .option("--plan <name-or-file>", "preset (baselines) or TOML/JSON file", "baselines")
     .option("--workloads <ids>", "comma-separated workload IDs", parseList)
-    .option("--repetitions <n>", "Google Benchmark repetitions (>= 3)", parsePositiveInt(3))
+    .option("--repetitions <n>", "Google Benchmark repetitions (>= 3)", parseIntMin(3), 9)
     .option("--cpu <list>", "pin timing to Linux CPU list", parseCpuList)
     .option("--out <directory>", "new output directory")
     .action(
-      async (opts: {
-        plan: string;
-        workloads?: string[];
-        repetitions?: number;
-        cpu?: string;
-        out?: string;
-      }) => {
-        const plan = await loadPlan(opts.plan, {
-          workloads: opts.workloads,
-          repetitions: opts.repetitions,
-        });
-        if (plan.kind !== "baseline")
-          throw new InvalidArgumentError("baselines requires a baseline plan");
+      async (opts: { workloads?: string[]; repetitions: number; cpu?: string; out?: string }) => {
         const root = await repositoryRoot();
         const out = resultDirectory(root, opts.out);
         await runTask(out, Boolean(program.opts().verbose), () =>
-          runBaselines({ root, plan: plan as BaselinePlan, out, cpu: opts.cpu }),
+          runBaselines({
+            root,
+            workloads: opts.workloads,
+            repetitions: opts.repetitions,
+            cpu: opts.cpu,
+            out,
+          }),
         );
       },
     );
@@ -158,13 +154,11 @@ export function createProgram() {
     .action(async (directory: string) => {
       const dir = resolve(directory);
       if (await exists(join(dir, "local.json"))) {
-        const result = await renderLocalReport(dir);
-        console.log(JSON.stringify({ out: dir, result }));
+        console.log(JSON.stringify({ out: dir, result: await renderLocalReport(dir) }));
         return;
       }
       if (await exists(join(dir, "baselines.json"))) {
-        const result = await renderBaselineReport(dir);
-        console.log(JSON.stringify({ out: dir, result }));
+        console.log(JSON.stringify({ out: dir, result: await renderBaselineReport(dir) }));
         return;
       }
       throw new Error(`No local.json or baselines.json found in ${dir}`);
@@ -172,69 +166,47 @@ export function createProgram() {
 
   const pr = program
     .command("pr")
-    .description("PR-level benchmark stages: matrix, prepare, measure, and publish");
-
-  pr.command("matrix")
-    .description("Print the GitHub Actions shard matrix JSON")
-    .action(() => {
-      console.log(
-        JSON.stringify({
-          include: Array.from({ length: PR_SHARDS }, (_, i) => ({
-            shard: `${i + 1}/${PR_SHARDS}`,
-            artifact: `paired-${i + 1}`,
-          })),
-        }),
-      );
-    });
+    .description("PR benchmark stages: prepare, measure, and publish");
 
   pr.command("prepare [revision]")
     .description("Build and freeze baseline/current timing + memory binaries without measuring")
-    .option("--plan <name-or-file>", "PR plan preset or file", "pr")
+    .option("--plan <preset>", "PR preset (smoke|local|pr)", parsePreset, "pr")
     .option("--out <directory>", "new prepared output directory")
-    .action(async (revision: string | undefined, opts: { plan: string; out?: string }) => {
-      const plan = await loadPlan(opts.plan);
-      if (plan.kind !== "pr") throw new InvalidArgumentError("pr prepare requires a PR plan");
-      const root = await repositoryRoot();
-      const out = resultDirectory(root, opts.out);
-      await runTask(out, Boolean(program.opts().verbose), () =>
-        compareLocal({
-          root,
-          baseline: revision ?? "HEAD",
-          plan: plan as PrPlan,
-          out,
-          prepareOnly: true,
-        }),
-      );
-    });
-
-  pr.command("measure <prepared-dir>")
-    .description("Verify frozen binaries and run paired timing + memory measurements on a shard")
-    .option("--shard <index/count>", "measure one balanced shard", parseShard)
-    .option("--cpu <list>", "pin timing to Linux CPU list", parseCpuList)
-    .option("--out <directory>", "new shard output directory")
     .action(
       async (
-        preparedDir: string,
-        opts: { shard?: { index: number; count: number }; cpu?: string; out?: string },
+        revision: string | undefined,
+        opts: { plan: keyof typeof PR_PRESETS; out?: string },
       ) => {
         const root = await repositoryRoot();
         const out = resultDirectory(root, opts.out);
         await runTask(out, Boolean(program.opts().verbose), () =>
-          comparePrepared({
+          compareLocal({
             root,
-            prepared: resolve(preparedDir),
+            baseline: revision ?? "HEAD",
+            cases: resolvePrCases({ preset: opts.plan }),
             out,
-            cpu: opts.cpu,
-            shard: opts.shard,
+            prepareOnly: true,
           }),
         );
       },
     );
 
+  pr.command("measure <prepared-dir>")
+    .description("Verify frozen binaries and run all paired timing + memory cases on one host")
+    .option("--cpu <list>", "pin timing to Linux CPU list", parseCpuList)
+    .option("--out <directory>", "new output directory")
+    .action(async (preparedDir: string, opts: { cpu?: string; out?: string }) => {
+      const root = await repositoryRoot();
+      const out = resultDirectory(root, opts.out);
+      await runTask(out, Boolean(program.opts().verbose), () =>
+        comparePrepared({ root, prepared: resolve(preparedDir), out, cpu: opts.cpu }),
+      );
+    });
+
   pr.command("publish")
-    .description("Validate PR shards, publish SVG charts, update Check Run and PR comment")
+    .description("Validate PR measurement, publish SVG charts, update Check Run and PR comment")
     .requiredOption("--prepared <dir>", "prepared revision directory")
-    .requiredOption("--artifacts <dir>", "directory containing paired-* shard folders")
+    .requiredOption("--measurement <dir>", "measurement artifact directory containing local.json")
     .requiredOption("--hash <sha>", "measured PR head commit SHA")
     .requiredOption("--base-hash <sha>", "measured baseline commit SHA")
     .option("--base-ref <ref>", "PR base branch name", "main")
@@ -243,7 +215,7 @@ export function createProgram() {
     .action(
       async (opts: {
         prepared: string;
-        artifacts: string;
+        measurement: string;
         hash: string;
         baseHash: string;
         baseRef: string;
@@ -252,7 +224,7 @@ export function createProgram() {
       }) => {
         const result = await publishPrReport({
           prepared: resolve(opts.prepared),
-          artifacts: resolve(opts.artifacts),
+          measurement: resolve(opts.measurement),
           hash: opts.hash,
           baseHash: opts.baseHash,
           baseRef: opts.baseRef,

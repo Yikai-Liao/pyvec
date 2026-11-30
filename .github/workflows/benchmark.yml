@@ -26,7 +26,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
-      matrix: ${{ steps.matrix.outputs.value }}
       baseline: ${{ steps.build.outputs.baseline }}
       head: ${{ steps.build.outputs.head }}
       artifact: ${{ steps.artifact.outputs.artifact-id }}
@@ -44,8 +43,6 @@ jobs:
         with:
           path: build/bench-cache/googlebenchmark-src
           key: gbench-src-${{ hashFiles('bench/CMakeLists.txt') }}
-      - id: matrix
-        run: echo "value=$(bun run --silent bench pr matrix)" >> "$GITHUB_OUTPUT"
       - name: Build baseline and current timing + memory binaries
         id: build
         env:
@@ -75,15 +72,13 @@ jobs:
           name: prepared-revisions-${{ github.run_attempt }}
           path: bench/results/prepared/
           retention-days: 14
+          overwrite: true
           if-no-files-found: error
 
   measure:
     needs: prepare
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -98,26 +93,24 @@ jobs:
           artifact-ids: ${{ needs.prepare.outputs.artifact }}
           merge-multiple: true
           path: bench/results/prepared
-      - name: Measure paired time and deterministic heap memory
-        env:
-          SHARD: ${{ matrix.shard }}
-        run: |
-          bun run bench pr measure bench/results/prepared --shard "$SHARD" --out bench/results/shard
+      - name: Measure all paired cases and std::vector anchors on one host
+        run: bun run bench pr measure bench/results/prepared --out bench/results/measurement
       - name: Retain measurement log
         if: always()
         run: |
-          if [ -f bench/results/shard.log ]; then
-            mkdir -p bench/results/shard
-            cp bench/results/shard.log bench/results/shard/measurement.log
+          if [ -f bench/results/measurement.log ]; then
+            mkdir -p bench/results/measurement
+            cp bench/results/measurement.log bench/results/measurement/measurement.log
           fi
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: ${{ matrix.artifact }}-${{ needs.prepare.outputs.artifact }}
+          name: measurement-${{ needs.prepare.outputs.artifact }}
           path: |
-            bench/results/shard/
-            !bench/results/shard/binaries/**
+            bench/results/measurement/
+            !bench/results/measurement/binaries/**
           retention-days: 14
+          overwrite: true
           if-no-files-found: warn
 
   report:
@@ -146,8 +139,8 @@ jobs:
       - uses: actions/download-artifact@v8
         continue-on-error: true
         with:
-          pattern: paired-*-${{ needs.prepare.outputs.artifact }}
-          path: ${{ runner.temp }}/paired
+          name: measurement-${{ needs.prepare.outputs.artifact }}
+          path: ${{ runner.temp }}/measurement
       - name: Publish PR benchmark report and SVG charts
         env:
           GITHUB_TOKEN: ${{ env.PUBLISH == 'true' && github.token || '' }}
@@ -158,7 +151,7 @@ jobs:
         run: |
           args=(
             --prepared "$RUNNER_TEMP/prepared"
-            --artifacts "$RUNNER_TEMP/paired"
+            --measurement "$RUNNER_TEMP/measurement"
             --hash "$HASH"
             --base-hash "$BASE_HASH"
             --base-ref "$BASE_REF"
