@@ -510,10 +510,10 @@ struct Slice {
 ///   copy construction, copy assignment) create independent elements.
 /// - Shared operations (`at_shared()`, `set_shared()`, `*_shared()`, `shallow_copy()`)
 ///   preserve aliases through `handle_type` (`std::shared_ptr<T>`).
-/// - Member reorders (`sort()`, `reverse()`, `permute()`) rearrange slots without
-///   moving values or invalidating handles. Generic algorithms that assign
-///   through `iterator` mutate the values inside existing slots (and therefore
-///   all aliases to those slots).
+/// - `reverse()` and `permute()` rearrange slots. `sort()` rearranges slots in
+///   paged or indirect storage and sorts values while flat. Existing handles
+///   remain bound to the same objects. Generic algorithms that assign through
+///   `iterator` mutate values inside existing slots (and therefore all aliases).
 /// - References, `flat_data()` / `flat_span()`, and iterators expire on the next
 ///   structural mutation or storage promotion. Owning handles survive all
 ///   container mutations and container destruction.
@@ -1658,10 +1658,12 @@ public:
 
     /// Stably sorts the sequence according to strict weak ordering `comp`.
     ///
-    /// Equal elements keep their relative input order. Sorting reorders slots
-    /// rather than moving or assigning values, so existing handles stay bound to
-    /// the same objects. Inputs with fewer than two elements or already ordered
-    /// according to `comp` return without promoting storage.
+    /// Equal elements keep their relative input order. Paged and indirect
+    /// storage reorders slots rather than moving or assigning values, so existing
+    /// handles stay bound to the same objects. Flat storage has no handles and
+    /// replaces its values with a sorted result. Inputs with fewer than two
+    /// elements or already ordered according to `comp` return without promoting
+    /// storage.
     ///
     /// Strong exception safety: if `comp` or allocation throws, the sequence's
     /// layout, order, and values remain unchanged.
@@ -1689,6 +1691,25 @@ public:
             return true;
         });
         if (already_sorted) { return; }
+
+        if (auto* values = flat()) {
+            if constexpr (std::is_copy_constructible_v<T>) {
+                Flat sorted(*values);
+                std::stable_sort(sorted.begin(), sorted.end(), comp);
+                values->swap(sorted);
+            } else {
+                std::vector<std::size_t> order(count);
+                for (std::size_t i = 0; i < count; ++i) { order[i] = i; }
+                std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+                    return std::invoke(comp, (*values)[a], (*values)[b]);
+                });
+                Flat sorted;
+                sorted.reserve(count);
+                for (const auto index : order) { sorted.emplace_back(std::move((*values)[index])); }
+                values->swap(sorted);
+            }
+            return;
+        }
 
         const auto*    existing          = std::get_if<Order>(&storage_);
         constexpr bool inline_sort_value = std::is_trivially_copyable_v<T>
