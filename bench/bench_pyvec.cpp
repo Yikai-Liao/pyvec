@@ -309,6 +309,26 @@ template<typename T>
     return seq;
 }
 
+constexpr int edited_appends = 3;
+
+void edit_paged_notes(pyvec::PyVec<Note>& seq, int max_time) {
+    seq.insert(seq.size() / 2, Note{max_time + 1, 0, 0});
+    seq.erase(seq.size() / 4);
+    for (int i = 1; i <= edited_appends; ++i) { seq.push_back(Note{max_time + 1 + i, 0, 0}); }
+}
+
+[[nodiscard]] pyvec::PyVec<Note> make_indirect_edited(const std::vector<Note>& values) {
+    auto sorted = values;
+    std::ranges::sort(sorted, {}, &Note::time);
+    auto seq = make_paged(sorted);
+    edit_paged_notes(seq, sorted.back().time);
+    check(
+        !seq.is_flat() && seq.size() == values.size() + edited_appends,
+        "edited indirect precondition"
+    );
+    return seq;
+}
+
 template<typename T, typename MakeHandle>
 [[nodiscard]] std::vector<std::shared_ptr<T>> make_handles(
     const std::vector<T>& values, MakeHandle make_handle
@@ -320,18 +340,25 @@ template<typename T, typename MakeHandle>
 }
 
 template<typename BuildSeq, typename ReadElem>
-void bench_scan(benchmark::State& state, std::size_t n, BuildSeq build_seq, ReadElem read_elem) {
+void bench_scan(
+    benchmark::State& state,
+    std::size_t       n,
+    BuildSeq          build_seq,
+    ReadElem          read_elem,
+    std::size_t       added_notes = 0
+) {
     const auto  values = make_notes(n);
-    MemoryScope mem(state, n);
+    const auto  items  = n + added_notes;
+    MemoryScope mem(state, items);
     const auto  seq = build_seq(values);
     mem.publish();
-    check(seq.size() == n, "scan precondition");
+    check(seq.size() == items, "scan precondition");
     for (auto _ : state) {
         std::uint64_t sum = 0;
         for (const auto& elem : seq) { sum += read_elem(elem); }
         benchmark::DoNotOptimize(sum);
     }
-    state.SetItemsProcessed(state.iterations() * static_cast<std::int64_t>(n));
+    state.SetItemsProcessed(state.iterations() * static_cast<std::int64_t>(items));
 }
 
 template<typename MakeResult>
@@ -380,13 +407,16 @@ void register_all_benchmarks() {
     const auto share_note    = [](const Note& v) { return std::make_shared<Note>(v); };
     const auto share_rec     = [](const Record& v) { return std::make_shared<Record>(v); };
 
-    // --- PR regression suite (20 pyvec cases + 2 std::vector<Note> anchors) ---
+    // --- PR regression suite (23 pyvec cases + 2 std::vector<Note> anchors) ---
     add("scan/flat/100000",
         [=](benchmark::State& s) { bench_scan(s, 100'000, make_flat<Note>, note_time); });
     add("scan/paged/100000",
         [=](benchmark::State& s) { bench_scan(s, 100'000, make_paged<Note>, note_time); });
     add("scan/indirect-shuffled/100000",
         [=](benchmark::State& s) { bench_scan(s, 100'000, make_indirect_shuffled, note_time); });
+    add("scan/indirect-edited/100000", [=](benchmark::State& s) {
+        bench_scan(s, 100'000, make_indirect_edited, note_time, edited_appends);
+    });
     add("scan/indirect-external/50000", [=](benchmark::State& s) {
         const auto         handles = make_handles(make_notes(50'000), pin_note);
         MemoryScope        mem(s, handles.size());
@@ -498,6 +528,15 @@ void register_all_benchmarks() {
             s, base.size(), [&] { return make_paged(base); }, [=](auto& seq) { seq.sort(rec_less); }
         );
     });
+    add("reorder/sort-indirect-edited/100000", [=](benchmark::State& s) {
+        const auto values = make_notes(100'000);
+        bench_mutate(
+            s,
+            values.size() + edited_appends,
+            [&] { return make_indirect_edited(values); },
+            [=](auto& seq) { seq.sort(note_less); }
+        );
+    });
 
     add("mutate/erase-if-paged/100000", [](benchmark::State& s) {
         const auto values = make_notes(100'000);
@@ -509,6 +548,17 @@ void register_all_benchmarks() {
                 auto removed = seq.erase_if([](const Note& n) { return (n.time & 1) == 0; });
                 benchmark::DoNotOptimize(removed);
             }
+        );
+    });
+    add("mutate/edit-paged/100000", [](benchmark::State& s) {
+        auto values = make_notes(100'000);
+        std::ranges::sort(values, {}, &Note::time);
+        const auto max_time = values.back().time;
+        bench_mutate(
+            s,
+            values.size() + edited_appends,
+            [&] { return make_paged(values); },
+            [=](auto& seq) { edit_paged_notes(seq, max_time); }
         );
     });
     add("mutate/churn-indirect/20000", [=](benchmark::State& s) {
@@ -580,6 +630,9 @@ void register_all_benchmarks() {
     });
     add("baseline/scan-note/pyvec-indirect-shuffled/100000",
         [=](benchmark::State& s) { bench_scan(s, 100'000, make_indirect_shuffled, note_time); });
+    add("baseline/scan-note/pyvec-indirect-edited/100000", [=](benchmark::State& s) {
+        bench_scan(s, 100'000, make_indirect_edited, note_time, edited_appends);
+    });
 
     add("baseline/construct-handle/pyvec-pinned/100000", [=](benchmark::State& s) {
         const auto values = make_notes(100'000);

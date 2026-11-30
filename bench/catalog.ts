@@ -42,7 +42,7 @@ export interface CaseEntry {
   budget: BudgetTier;
 }
 
-/** Curated PR regression suite: 20 pyvec cases + 2 std::vector<Note> baseline anchors. */
+/** Curated PR regression suite: 23 pyvec cases + 2 std::vector<Note> baseline anchors. */
 export const PR_CASES: readonly CaseEntry[] = [
   {
     id: "scan/flat/100000",
@@ -62,6 +62,13 @@ export const PR_CASES: readonly CaseEntry[] = [
     id: "scan/indirect-shuffled/100000",
     group: "scan",
     label: "Indirect scan (shuffled)",
+    detail: "100,000 Notes",
+    budget: "fast",
+  },
+  {
+    id: "scan/indirect-edited/100000",
+    group: "scan",
+    label: "Scan (indirect, edited)",
     detail: "100,000 Notes",
     budget: "fast",
   },
@@ -143,6 +150,13 @@ export const PR_CASES: readonly CaseEntry[] = [
     budget: "slow",
   },
   {
+    id: "reorder/sort-indirect-edited/100000",
+    group: "reorder",
+    label: "Sort (indirect, edited)",
+    detail: "100,000 nearly sorted Notes",
+    budget: "slow",
+  },
+  {
     id: "reorder/sort-paged-record/20000",
     group: "reorder",
     label: "sort (paged 96 B Record)",
@@ -154,6 +168,13 @@ export const PR_CASES: readonly CaseEntry[] = [
     group: "mutate",
     label: "erase_if (50% removed)",
     detail: "100,000 paged Notes",
+    budget: "slow",
+  },
+  {
+    id: "mutate/edit-paged/100000",
+    group: "mutate",
+    label: "Edit paged (insert/erase/append)",
+    detail: "100,000 time-sorted Notes",
     budget: "slow",
   },
   {
@@ -223,6 +244,11 @@ export const IMPLEMENTATIONS = {
     detail: "slot table after sort",
     tone: "secondary",
   },
+  "pyvec-indirect-edited": {
+    label: "PyVec (indirect, edited)",
+    detail: "slot table after edits",
+    tone: "secondary",
+  },
   "pyvec-pinned": {
     label: "pyvec::make_handle",
     detail: "4 KiB thread-local page",
@@ -285,6 +311,7 @@ export const WORKLOADS: readonly WorkloadEntry[] = [
       "std-deque",
       "pyvec-indirect-ordered",
       "pyvec-indirect-shuffled",
+      "pyvec-indirect-edited",
       "std-vector-shared",
     ],
   },
