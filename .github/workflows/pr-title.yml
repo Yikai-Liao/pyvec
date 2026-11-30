@@ -15,7 +15,7 @@ jobs:
           TITLE: ${{ github.event.pull_request.title }}
         run: |
           pattern='^(feat|fix|perf|refactor|docs|test|ci|build|style|chore|revert)([(](flat|paged|pool|cmake|bench|docs|ci)[)])?!?: [a-z].*$'
-          if (( ${#TITLE} > 64 )) || [[ ! $TITLE =~ $pattern || $TITLE != "${TITLE,,}" || $TITLE == *. ]]; then
-            echo 'Use a lowercase Conventional Commit title of up to 64 characters with no trailing period.' >&2
+          if (( ${#TITLE} > 72 )) || [[ ! $TITLE =~ $pattern || $TITLE != "${TITLE,,}" || $TITLE == *. ]]; then
+            echo 'Use a lowercase Conventional Commit title of up to 72 characters with no trailing period.' >&2
             exit 1
           fi
