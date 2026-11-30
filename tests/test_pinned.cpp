@@ -26,7 +26,7 @@ struct ReentrantValue {
 
     explicit ReentrantValue(std::shared_ptr<ReentrantValue>* nested) : value(nested ? 1 : 2) {
         if (nested) {
-            *nested = pyvec::make_pinned<ReentrantValue>(nullptr);
+            *nested = pyvec::make_handle<ReentrantValue>(nullptr);
             throw std::runtime_error("construction failed");
         }
     }
@@ -34,10 +34,10 @@ struct ReentrantValue {
 
 }   // namespace
 
-TEST_CASE("pins share allocations across constructor signatures") {
+TEST_CASE("handles share allocations across constructor signatures") {
     int  value  = 42;
-    auto first  = pyvec::make_pinned<int>(value);
-    auto second = pyvec::make_pinned<int>(7);
+    auto first  = pyvec::make_handle<int>(value);
+    auto second = pyvec::make_handle<int>(7);
     REQUIRE_FALSE(first.owner_before(second));
     REQUIRE_FALSE(second.owner_before(first));
     REQUIRE(first.get() != second.get());
@@ -45,10 +45,10 @@ TEST_CASE("pins share allocations across constructor signatures") {
     REQUIRE(*second == 7);
 }
 
-TEST_CASE("pins retain aligned objects after page rollover and thread exit") {
+TEST_CASE("handles retain aligned objects after page rollover and thread exit") {
     std::vector<std::shared_ptr<AlignedValue>> values;
     std::thread                                producer([&] {
-        for (int i = 0; i < 130; ++i) { values.push_back(pyvec::make_pinned<AlignedValue>(i)); }
+        for (int i = 0; i < 130; ++i) { values.push_back(pyvec::make_handle<AlignedValue>(i)); }
     });
     producer.join();
     REQUIRE_FALSE(values[0].owner_before(values[1]));
@@ -62,36 +62,36 @@ TEST_CASE("pins retain aligned objects after page rollover and thread exit") {
     }
 }
 
-TEST_CASE("nontrivial pins destroy only their own object") {
+TEST_CASE("nontrivial handles destroy only their own object") {
     int  destroyed = 0;
-    auto first     = pyvec::make_pinned<TrackedValue>(destroyed);
-    auto second    = pyvec::make_pinned<TrackedValue>(destroyed);
+    auto first     = pyvec::make_handle<TrackedValue>(destroyed);
+    auto second    = pyvec::make_handle<TrackedValue>(destroyed);
     first.reset();
     REQUIRE(destroyed == 1);
     second.reset();
     REQUIRE(destroyed == 2);
 }
 
-TEST_CASE("pins survive nested throwing construction") {
+TEST_CASE("handles survive nested throwing construction") {
     std::shared_ptr<ReentrantValue> nested;
-    REQUIRE_THROWS_AS(pyvec::make_pinned<ReentrantValue>(&nested), std::runtime_error);
+    REQUIRE_THROWS_AS(pyvec::make_handle<ReentrantValue>(&nested), std::runtime_error);
     REQUIRE(nested);
-    auto next = pyvec::make_pinned<ReentrantValue>(nullptr);
+    auto next = pyvec::make_handle<ReentrantValue>(nullptr);
     REQUIRE(next.get() != nested.get());
     REQUIRE(nested->value == 2);
 }
 
-TEST_CASE("pins can be constructed during thread-local teardown") {
+TEST_CASE("handles can be constructed during thread-local teardown") {
     struct LatePin {
         std::shared_ptr<int>* result;
 
-        ~LatePin() { *result = pyvec::make_pinned<int>(21); }
+        ~LatePin() { *result = pyvec::make_handle<int>(21); }
     };
 
     std::shared_ptr<int> result;
     std::thread          producer([&] {
         static thread_local LatePin on_exit{&result};
-        auto                        value = pyvec::make_pinned<int>(13);
+        auto                        value = pyvec::make_handle<int>(13);
     });
     producer.join();
     REQUIRE(result);

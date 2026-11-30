@@ -42,7 +42,7 @@ export interface CaseEntry {
   budget: BudgetTier;
 }
 
-/** Curated PR regression suite: 16 pyvec cases + 2 std::vector<Note> baseline anchors. */
+/** Curated PR regression suite: 23 pyvec cases + 2 std::vector<Note> baseline anchors. */
 export const PR_CASES: readonly CaseEntry[] = [
   {
     id: "scan/flat/100000",
@@ -66,9 +66,37 @@ export const PR_CASES: readonly CaseEntry[] = [
     budget: "fast",
   },
   {
+    id: "scan/indirect-edited/100000",
+    group: "scan",
+    label: "Scan (indirect, edited)",
+    detail: "100,000 Notes",
+    budget: "fast",
+  },
+  {
+    id: "scan/indirect-external/50000",
+    group: "scan",
+    label: "Indirect scan (external)",
+    detail: "50,000 pinned Notes",
+    budget: "fast",
+  },
+  {
+    id: "alloc/push-back-flat/100000",
+    group: "alloc",
+    label: "push_back (flat)",
+    detail: "100,000 Notes (reserved)",
+    budget: "fast",
+  },
+  {
+    id: "alloc/push-back-paged/100000",
+    group: "alloc",
+    label: "push_back (paged)",
+    detail: "100,000 Notes (4 KiB pages)",
+    budget: "medium",
+  },
+  {
     id: "alloc/make-pinned/100000",
     group: "alloc",
-    label: "make_pinned<Note>",
+    label: "make_handle<Note>",
     detail: "100,000 handles (4 KiB slab)",
     budget: "medium",
   },
@@ -101,6 +129,13 @@ export const PR_CASES: readonly CaseEntry[] = [
     budget: "medium",
   },
   {
+    id: "handles/slice-shared-strided/100000",
+    group: "handles",
+    label: "slice_shared (step 2)",
+    detail: "50,000 of 100,000 Notes",
+    budget: "medium",
+  },
+  {
     id: "handles/replace-slice/50000",
     group: "handles",
     label: "replace_slice_shared",
@@ -112,6 +147,13 @@ export const PR_CASES: readonly CaseEntry[] = [
     group: "reorder",
     label: "sort (paged Note)",
     detail: "100,000 random Notes",
+    budget: "slow",
+  },
+  {
+    id: "reorder/sort-indirect-edited/100000",
+    group: "reorder",
+    label: "Sort (indirect, edited)",
+    detail: "100,000 nearly sorted Notes",
     budget: "slow",
   },
   {
@@ -129,9 +171,16 @@ export const PR_CASES: readonly CaseEntry[] = [
     budget: "slow",
   },
   {
+    id: "mutate/edit-paged/100000",
+    group: "mutate",
+    label: "Edit paged (insert/erase/append)",
+    detail: "100,000 time-sorted Notes",
+    budget: "slow",
+  },
+  {
     id: "mutate/churn-indirect/20000",
     group: "mutate",
-    label: "pop + push_back_shared",
+    label: "pop_shared + push_back_shared",
     detail: "4,000 ops on 20,000 Notes",
     budget: "medium",
   },
@@ -195,8 +244,13 @@ export const IMPLEMENTATIONS = {
     detail: "slot table after sort",
     tone: "secondary",
   },
+  "pyvec-indirect-edited": {
+    label: "PyVec (indirect, edited)",
+    detail: "slot table after edits",
+    tone: "secondary",
+  },
   "pyvec-pinned": {
-    label: "pyvec::make_pinned",
+    label: "pyvec::make_handle",
     detail: "4 KiB thread-local page",
     tone: "primary",
   },
@@ -257,6 +311,7 @@ export const WORKLOADS: readonly WorkloadEntry[] = [
       "std-deque",
       "pyvec-indirect-ordered",
       "pyvec-indirect-shuffled",
+      "pyvec-indirect-edited",
       "std-vector-shared",
     ],
   },

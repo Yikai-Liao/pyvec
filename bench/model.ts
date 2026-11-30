@@ -308,6 +308,7 @@ export function summarizeComparison(rows: LocalSummary[], stdVectorNs?: StdVecto
       ...speedVs("scan/flat/100000", stdVectorNs?.scanNs, "scan flat"),
       ...speedVs("scan/paged/100000", stdVectorNs?.scanNs, "scan paged"),
       ...speedVs("scan/indirect-shuffled/100000", stdVectorNs?.scanNs, "scan indirect"),
+      ...speedVs("scan/indirect-edited/100000", stdVectorNs?.scanNs, "scan indirect edited"),
       ...speedVs("reorder/sort-paged-note/100000", stdVectorNs?.sortNs, "sort paged"),
     ],
     headline: parts.join(", ") || "no regression alert",
