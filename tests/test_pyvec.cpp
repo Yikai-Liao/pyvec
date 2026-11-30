@@ -8,6 +8,7 @@
 #include <list>
 #include <memory>
 #include <ranges>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -46,7 +47,7 @@ TEST_CASE("vector transfer, initializer_list, flat_span, extract_flat, and deep 
     REQUIRE(empty_flat.flat_span().has_value());
     REQUIRE(empty_flat.flat_span()->empty());
 
-    notes.extend({notes.flat_data(), notes.size()});
+    notes.append_range(std::span<const int>{notes.flat_data(), notes.size()});
     REQUIRE(notes.is_flat());
     REQUIRE(std::vector<int>(notes.begin(), notes.end()) == std::vector<int>{1, 2, 3, 1, 2, 3});
 
@@ -317,7 +318,7 @@ TEST_CASE("append_range accepts non-contiguous input ranges") {
     REQUIRE(vals == PyVec<int>{1, 2, 30, 40, 50});
 
     auto pin = vals.at_shared(0);
-    vals.extend(extra);
+    vals.append_range(extra);
     REQUIRE(*pin == 1);
     REQUIRE(vals == PyVec<int>{1, 2, 30, 40, 50, 3, 4, 5});
 }
@@ -373,7 +374,10 @@ TEST_CASE("failed relocation or copy does not publish a partial operation") {
     reject                       = 2;
     REQUIRE_THROWS_AS(source.at_shared(0), std::runtime_error);
     REQUIRE_THROWS_AS(destination.extend_shared(source), std::runtime_error);
-    REQUIRE_THROWS_AS(destination.extend({source_data, source.size()}), std::runtime_error);
+    REQUIRE_THROWS_AS(
+        destination.append_range(std::span<const ThrowOnCopy>{source_data, source.size()}),
+        std::runtime_error
+    );
     REQUIRE(source.flat_data() == source_data);
     REQUIRE(destination.flat_data() == destination_data);
     REQUIRE(source.size() == 2);
@@ -414,13 +418,13 @@ TEST_CASE("flat extension reuses reserved storage for throwing copies") {
     notes.emplace_back(copies, 1);
     auto*            data = notes.flat_data();
     const std::array batch{Counted(copies, 2), Counted(copies, 3)};
-    notes.extend(batch);
-    notes.extend({notes.flat_data(), 1});
+    notes.append_range(batch);
+    notes.append_range(std::span<const Counted>{notes.flat_data(), 1});
     REQUIRE(copies == 3);
     REQUIRE(notes.flat_data() == data);
     REQUIRE(notes.back().value == 1);
     const std::array bad_batch{Counted(copies, 4), Counted(copies, 5), Counted(copies, -6)};
-    REQUIRE_THROWS_AS(notes.extend(bad_batch), std::runtime_error);
+    REQUIRE_THROWS_AS(notes.append_range(bad_batch), std::runtime_error);
     REQUIRE(copies == 6);
     REQUIRE(notes.flat_data() == data);
     REQUIRE(notes.size() == 4);

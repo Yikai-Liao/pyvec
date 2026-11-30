@@ -27,7 +27,7 @@ pyvec keeps values in a contiguous `std::vector<T>` until an operation needs own
 
 - **O(1) vector transfer and contiguous fast path.** `PyVec<T>(std::vector<T>&&)` transfers an existing vector without copying (and `extract_flat() &&` moves it back out while flat); `is_flat()`, `flat_span()`, and `flat_data()` expose contiguous memory while unshared.
 - **Stable owning handles.** `at_shared()`, `pop_shared()`, `handles()`, and `make_handle<T>()` return `std::shared_ptr<T>` handles that survive reordering, erasure, and container destruction, and may be released on another thread.
-- **Explicit aliasing vs. independent copies.** Value operations (`push_back`, `emplace_back`, `pop_back`, `insert`, `append_range`, `extend`, copy construction, copy assignment) manage independent elements. `shallow_copy()`, `slice_shared()`, `set_shared()`, and `*_shared` methods preserve aliases.
+- **Explicit aliasing vs. independent copies.** Value operations (`push_back`, `emplace_back`, `pop_back`, `insert`, `append_range`, copy construction, copy assignment) manage independent elements. `shallow_copy()`, `slice_shared()`, `set_shared()`, and `*_shared` methods preserve aliases.
 - **Slot reordering without moving values.** Member `sort()`, `reverse()`, and `permute()` (gather semantics for Python `sort(key=...)` / `argsort`) reorder slots while keeping handles bound to the same objects. Generic algorithms that assign through value iterators mutate values in place across all aliases to those slots.
 - **Batched storage for small trivial types, prompt destruction for others.** Trivially destructible types with `sizeof(T) <= 64` pack into 4 KiB pages (both in paged storage and in `make_handle<T>`). Larger or non-trivially destructible types have independent owners so erasing a slot destroys `T` as soon as its last handle exits, even while a neighboring slot remains pinned.
 - **Strong exception safety.** Structural promotions and multi-element edits stage allocations and potentially throwing copies before committing; invalid indices, slices, null handles, or throwing comparators and predicates leave layout and values unchanged.
@@ -103,7 +103,7 @@ target_link_libraries(my_target PRIVATE pyvec::pyvec)
 | `begin` / `end`, `rbegin` / `rend` | Random-access value iterators; assigning mutates elements in place |
 | `handles()`, `share_begin` / `share_end` | Random-access range / iterators yielding owning `std::shared_ptr<T>` handles |
 | `at_shared(i)`, `set_shared(i, h)` | Borrow an owning handle to slot `i`, or replace slot `i` with an alias |
-| `push_back`, `emplace_back`, `pop_back`, `insert`, `append_range` / `extend` | Append, pop, or insert independent values (supports any `std::ranges::input_range`) |
+| `push_back`, `emplace_back`, `pop_back`, `insert`, `append_range` | Append, pop, or insert independent values (supports any `std::ranges::input_range`) |
 | `push_back_shared`, `pop_shared(i)`, `insert_shared`, `extend_shared` | Append, pop, or insert owning handles, preserving aliases |
 | `erase(i)`, `erase_if(pred)`, `pyvec::erase_if`, `clear()` | Remove slots and release container owners |
 | `shallow_copy()`, `slice_shared(slice)` | Create a sequence aliasing all or selected slots |

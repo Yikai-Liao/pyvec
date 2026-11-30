@@ -531,7 +531,7 @@ struct Slice {
 ///
 /// ### Lifetimes and aliasing
 /// - Value operations (`push_back()`, `emplace_back()`, `insert()`, `append_range()`,
-///   `extend()`, copy construction, copy assignment) create independent elements.
+///   copy construction, copy assignment) create independent elements.
 /// - Shared operations (`at_shared()`, `set_shared()`, `*_shared()`, `shallow_copy()`)
 ///   preserve aliases through `handle_type` (`std::shared_ptr<T>`).
 /// - Member reorders (`sort()`, `reverse()`, `permute()`) rearrange slots without
@@ -1530,20 +1530,6 @@ public:
             }
             extend_shared(handles);
         }
-    }
-
-    /// Python-style alias for `append_range()`, accepting any `input_range`.
-    template<std::ranges::input_range R>
-        requires std::constructible_from<T, std::ranges::range_reference_t<R>>
-    void extend(R&& range) {
-        append_range(std::forward<R>(range));
-    }
-
-    /// @copydoc append_range()
-    void extend(std::span<const T> values)
-        requires std::is_copy_constructible_v<T>
-    {
-        append_span(values);
     }
 
     /// Appends shared handles to all elements of `other`, preserving aliases.
