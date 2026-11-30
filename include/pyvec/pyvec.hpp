@@ -10,7 +10,6 @@
 #include <limits>
 #include <memory>
 #include <new>
-#include <numeric>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
@@ -563,16 +562,18 @@ private:
     }
 
     template<typename MakeHandle>
-    void insert_handle(std::size_t pos, MakeHandle make_handle) {
+    T& insert_handle(std::size_t pos, MakeHandle make_handle) {
         Promotion pending(*this);
         static_cast<void>(pending.order(added_size(size(), 1), 1));
-        auto handle = make_handle();
+        auto  handle = make_handle();
+        auto& value  = *handle;
         pending.commit();
         auto& state = indirect();
         auto& slots = state.order();
         slots.insert(
             slots.begin() + static_cast<std::ptrdiff_t>(pos), state.add_owner(std::move(handle))
         );
+        return value;
     }
 
     template<typename Source>
@@ -732,10 +733,7 @@ public:
     T& emplace_back(Args&&... args) {
         if (auto* values = flat()) { return values->emplace_back(std::forward<Args>(args)...); }
         if (auto* pages = direct()) { return pages->emplace_back(std::forward<Args>(args)...); }
-        auto  handle = make_pinned<T>(std::forward<Args>(args)...);
-        auto& value  = *handle;
-        push_back_shared(std::move(handle));
-        return value;
+        return insert_handle(size(), [&] { return make_pinned<T>(std::forward<Args>(args)...); });
     }
     void push_back_shared(handle_type handle) { insert_shared(size(), std::move(handle)); }
     void insert(std::size_t pos, const T& value) {
@@ -888,10 +886,26 @@ public:
                 ++first_unsorted;
             }
             if (first_unsorted == count) { return; }
-            std::vector<std::size_t> indices(count);
-            std::iota(indices.begin(), indices.end(), std::size_t{0});
-            std::stable_sort(indices.begin(), indices.end(), less);
-            apply_order(indices);
+            // Cache addresses before sorting. Comparing keys then avoids a
+            // page lookup for each comparison. Commit only the slot order.
+            const auto*                          existing = std::get_if<Order>(&storage_);
+            std::vector<std::pair<const T*, Id>> candidates;
+            candidates.reserve(count);
+            for (std::size_t i = 0; i < count; ++i) {
+                candidates.emplace_back(
+                    std::addressof(value_at(i)), existing ? existing->order()[i] : i << 1
+                );
+            }
+            std::stable_sort(
+                candidates.begin(), candidates.end(), [&](const auto& a, const auto& b) {
+                    return std::invoke(comp, *a.first, *b.first);
+                }
+            );
+            Promotion pending(*this);
+            static_cast<void>(pending.order(count));
+            pending.commit();
+            auto& slots = indirect().order();
+            for (std::size_t i = 0; i < count; ++i) { slots[i] = candidates[i].second; }
         };
         const auto& self = std::as_const(*this);
         if (const auto* values = self.flat()) {
