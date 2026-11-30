@@ -280,6 +280,93 @@ TEST_CASE("list operations reorder handles and preserve equal-key order") {
     REQUIRE(second->second == 1);
 }
 
+TEST_CASE("flat sort stays flat and preserves equal-key order") {
+    using Pair = std::pair<int, int>;
+    PyVec<Pair> values{{2, 0}, {1, 1}, {2, 2}, {1, 3}};
+
+    values.sort([](const Pair& a, const Pair& b) { return a.first < b.first; });
+
+    REQUIRE(values.is_flat());
+    REQUIRE(
+        std::vector<Pair>(values.begin(), values.end())
+        == std::vector<Pair>{{1, 1}, {1, 3}, {2, 0}, {2, 2}}
+    );
+}
+
+TEST_CASE("flat reverse and permute stay flat") {
+    PyVec<int> values{1, 2, 3, 4};
+
+    values.reverse();
+    REQUIRE(values.is_flat());
+    REQUIRE(std::vector<int>(values.begin(), values.end()) == std::vector<int>{4, 3, 2, 1});
+
+    const std::vector<std::size_t> order{2, 0, 3, 1};
+    values.permute(order);
+    REQUIRE(values.is_flat());
+    REQUIRE(std::vector<int>(values.begin(), values.end()) == std::vector<int>{2, 4, 1, 3});
+}
+
+TEST_CASE("flat value edits stay flat") {
+    PyVec<int> values{1, 2, 3, 4, 5, 6};
+    const auto contents = [&] { return std::vector<int>(values.begin(), values.end()); };
+
+    values.insert(1, 9);
+    REQUIRE(values.is_flat());
+    REQUIRE(contents() == std::vector<int>{1, 9, 2, 3, 4, 5, 6});
+
+    values.erase(0);
+    REQUIRE(values.is_flat());
+    REQUIRE(contents() == std::vector<int>{9, 2, 3, 4, 5, 6});
+
+    REQUIRE(values.erase_if([](int v) { return v % 2 == 0; }) == 3);
+    REQUIRE(values.is_flat());
+    REQUIRE(contents() == std::vector<int>{9, 3, 5});
+
+    values.erase_slice(pyvec::Slice{2, 2, -2});
+    REQUIRE(values.is_flat());
+    REQUIRE(contents() == std::vector<int>{3});
+
+    auto popped = values.pop_shared(0);
+    REQUIRE(*popped == 3);
+    REQUIRE(values.is_flat());
+    REQUIRE(values.empty());
+}
+
+TEST_CASE("throwing copies leave flat value edits unchanged") {
+    int        reject   = 0;
+    const auto contents = [](const PyVec<ThrowOnCopy>& values) {
+        std::vector<int> out;
+        for (const auto& value : values) { out.push_back(value.value); }
+        return out;
+    };
+    PyVec<ThrowOnCopy> values;
+    for (int v : {1, 2, 3}) { values.emplace_back(v, &reject); }
+    reject = 2;
+
+    REQUIRE_THROWS_AS(values.insert(0, ThrowOnCopy{4}), std::runtime_error);
+    REQUIRE_THROWS_AS(values.erase(0), std::runtime_error);
+    REQUIRE_THROWS_AS(values.pop_shared(0), std::runtime_error);
+    REQUIRE_THROWS_AS(values.reverse(), std::runtime_error);
+    REQUIRE(values.is_flat());
+    REQUIRE(contents(values) == std::vector<int>{1, 2, 3});
+
+    values.erase(1);
+    REQUIRE(values.is_flat());
+    REQUIRE(contents(values) == std::vector<int>{1, 3});
+}
+
+TEST_CASE("throwing flat sort leaves values and storage unchanged") {
+    PyVec<int> values{3, 1, 2};
+    const auto before = std::vector<int>(values.begin(), values.end());
+
+    REQUIRE_THROWS_AS(
+        values.sort([](int, int) -> bool { throw std::runtime_error("compare failed"); }),
+        std::runtime_error
+    );
+    REQUIRE(values.is_flat());
+    REQUIRE(std::vector<int>(values.begin(), values.end()) == before);
+}
+
 TEST_CASE("sort preserves handles for small trivially copyable move-only values") {
     struct MoveOnly {
         int value;
