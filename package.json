@@ -1,0 +1,30 @@
+{
+  "name": "pyvec-bench",
+  "private": true,
+  "description": "Benchmark CLI, SVG figures, and PR benchmark tooling for pyvec",
+  "type": "module",
+  "scripts": {
+    "bench": "bun bench/cli.ts",
+    "lint": "bun run --bun biome ci .",
+    "format": "bun run --bun biome check --write .",
+    "typecheck": "bun run --bun tsc --noEmit -p tsconfig.json && bun run --bun tsc --noEmit -p bench/plot/tsconfig.json",
+    "test": "bun test --timeout 30000 ./bench"
+  },
+  "devDependencies": {
+    "@actions/github": "^9.1.1",
+    "@biomejs/biome": "^2.3.10",
+    "@observablehq/plot": "^0.6.19",
+    "@types/node": "^24.19.2",
+    "@types/string-pixel-width": "^1.11.0",
+    "commander": "^15.1.0",
+    "linkedom": "^0.18.15",
+    "smol-toml": "^1.9.1",
+    "string-pixel-width": "^1.11.0",
+    "typescript": "^5.9.3",
+    "zod": "^4.6.7"
+  },
+  "engines": {
+    "bun": ">=1.4.0"
+  },
+  "packageManager": "bun@1.4.0"
+}
