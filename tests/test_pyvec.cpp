@@ -16,6 +16,7 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
 
 using pyvec::PyVec;
 
@@ -31,7 +32,117 @@ struct ThrowOnCopy {
     }
 };
 
+template<typename T>
+void check_bulk_access(PyVec<T>& values, const std::vector<T>& expected) {
+    const auto& view = std::as_const(values);
+    auto        out  = expected;
+    std::ranges::fill(out, T{});
+    view.copy_to(out);
+    REQUIRE(out == expected);
+    REQUIRE(view.to_vector() == expected);
+
+    std::size_t i = 0;
+    view.for_each([&](auto& value) {
+        static_assert(std::is_same_v<decltype(value), const T&>);
+        REQUIRE(i < expected.size());
+        REQUIRE(value == expected[i]);
+        REQUIRE(std::addressof(value) == std::addressof(view[i++]));
+    });
+    REQUIRE(i == expected.size());
+
+    i = 0;
+    values.for_each([&](auto& value) {
+        static_assert(std::is_same_v<decltype(value), T&>);
+        REQUIRE(i < expected.size());
+        REQUIRE(std::addressof(value) == std::addressof(values[i++]));
+    });
+    REQUIRE(i == expected.size());
+}
+
 }   // namespace
+
+TEST_CASE("bulk access handles empty and flat storage") {
+    PyVec<int> empty;
+    check_bulk_access(empty, {});
+    std::array<int, 1> extra{};
+    REQUIRE_THROWS_WITH(empty.copy_to(extra), "PyVec::copy_to destination size mismatch");
+
+    PyVec<int> values{1, 2, 3};
+    check_bulk_access(values, {1, 2, 3});
+    REQUIRE_THROWS_AS(values.copy_to({}), std::invalid_argument);
+    values.for_each([](int& value) { value *= 2; });
+    REQUIRE(values.to_vector() == std::vector<int>{2, 4, 6});
+    REQUIRE(values.is_flat());
+}
+
+TEST_CASE("bulk access visits inline pages and their partial tail") {
+    constexpr auto   page_size = pyvec::detail::PagedValues<int>::page_size;
+    std::vector<int> expected(page_size * 2 + 3);
+    for (std::size_t i = 0; i < expected.size(); ++i) { expected[i] = static_cast<int>(i + 1); }
+    PyVec<int> values{std::vector<int>(expected)};
+    const auto handle = values.at_shared(page_size);
+    REQUIRE_FALSE(values.is_flat());
+
+    check_bulk_access(values, expected);
+    values.for_each([](int& value) { ++value; });
+    REQUIRE(*handle == expected[page_size] + 1);
+    REQUIRE(values.back() == expected.back() + 1);
+
+    values.clear();
+    check_bulk_access(values, {});
+}
+
+TEST_CASE("bulk access copies non-inline values in paged and indirect order") {
+    constexpr auto           page_size = pyvec::detail::PagedValues<std::string>::page_size;
+    std::vector<std::string> expected(page_size + 3);
+    for (std::size_t i = 0; i < expected.size(); ++i) { expected[i] = std::to_string(i); }
+    PyVec<std::string> values{std::vector<std::string>(expected)};
+    const auto         handle = values.at_shared(page_size);
+    REQUIRE_FALSE(values.is_flat());
+
+    check_bulk_access(values, expected);
+    values.erase(1);
+    expected.erase(expected.begin() + 1);
+    const auto external = std::make_shared<std::string>("external");
+    values.extend_shared(std::array{external});
+    expected.push_back(*external);
+    check_bulk_access(values, expected);
+
+    values.for_each([](std::string& value) { value += '!'; });
+    REQUIRE(*handle == std::to_string(page_size) + '!');
+    REQUIRE(*external == "external!");
+}
+
+TEST_CASE("bulk access follows edited inline order and preserves shared references") {
+    constexpr auto   page_size = pyvec::detail::PagedValues<int>::page_size;
+    std::vector<int> expected(page_size * 3 + 5);
+    for (std::size_t i = 0; i < expected.size(); ++i) { expected[i] = static_cast<int>(i + 1); }
+    PyVec<int> values{std::vector<int>(expected)};
+    const auto handle = values.at_shared(page_size + 3);
+
+    values.erase_slice({0, page_size, 1});
+    expected.erase(expected.begin(), expected.begin() + page_size);
+    values.erase(1);
+    expected.erase(expected.begin() + 1);
+    values.insert(3, -2);
+    expected.insert(expected.begin() + 3, -2);
+    const auto replacement = std::make_shared<int>(10'000);
+    values.replace_slice_shared({6, 1, 1}, std::array{replacement});
+    expected[6] = *replacement;
+    values.extend_shared(std::array{std::make_shared<int>(-3), replacement});
+    expected.insert(expected.end(), {-3, *replacement});
+
+    check_bulk_access(values, expected);
+    values.sort();
+    std::ranges::sort(expected);
+    check_bulk_access(values, expected);
+    values.for_each([](int& value) { ++value; });
+    REQUIRE(*handle == static_cast<int>(page_size + 5));
+    REQUIRE(*replacement == 10'002);
+
+    values.clear();
+    check_bulk_access(values, {});
+}
 
 TEST_CASE("vector transfer, initializer_list, flat_span, extract_flat, and deep copies") {
     std::vector<int> input{1, 2, 3};

@@ -10,7 +10,6 @@
 #include <deque>
 #include <memory>
 #include <new>
-#include <optional>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -204,12 +203,15 @@ private:
 };
 
 struct Note {
-    int time     = 0;
-    int duration = 0;
-    int pitch    = 0;
+    int time;
+    int duration;
+    int pitch;
 };
 
 static_assert(std::is_trivially_destructible_v<Note> && sizeof(Note) <= 64);
+static_assert(
+    std::is_trivially_default_constructible_v<Note> && std::is_trivially_copyable_v<Note>
+);
 
 struct PackedNote {
     std::uint32_t time;
@@ -460,11 +462,18 @@ void bench_copy_out(
     MemoryScope mem(state, items);
     const auto  seq = build_seq(values);
     check(seq.size() == items, "copy-out precondition");
-    const auto copied = std::vector<Note>(seq.begin(), seq.end());
+    const auto copy = [&] {
+        if constexpr (requires { seq.to_vector(); }) {
+            return seq.to_vector();
+        } else {
+            return std::vector<Note>(seq.begin(), seq.end());
+        }
+    };
+    const auto copied = copy();
     check_notes_equal(copy_by_index(seq), copied, "copy-out equivalence");
     mem.publish();
     for (auto _ : state) {
-        std::vector<Note> out(seq.begin(), seq.end());
+        auto out = copy();
         benchmark::DoNotOptimize(out);
     }
     state.SetItemsProcessed(state.iterations() * static_cast<std::int64_t>(items));
@@ -484,18 +493,17 @@ void bench_construct(benchmark::State& state, std::size_t n, MakeResult make_res
 // Isolates both setup and target destruction outside the timed region.
 template<typename Prepare, typename Mutate>
 void bench_mutate(benchmark::State& state, std::size_t items, Prepare prepare, Mutate mutate) {
-    using Target = decltype(prepare());
     for (auto _ : state) {
         state.PauseTiming();
-        std::optional<Target> target;
-        target.emplace(prepare());
-        state.ResumeTiming();
-        MemoryScope mem(state, items);
-        mutate(*target);
-        mem.publish();
-        benchmark::DoNotOptimize(*target);
-        state.PauseTiming();
-        target.reset();
+        {
+            auto target = prepare();
+            state.ResumeTiming();
+            MemoryScope mem(state, items);
+            mutate(target);
+            mem.publish();
+            benchmark::DoNotOptimize(target);
+            state.PauseTiming();
+        }
         state.ResumeTiming();
     }
     state.SetItemsProcessed(state.iterations() * static_cast<std::int64_t>(items));
