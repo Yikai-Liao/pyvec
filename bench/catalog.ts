@@ -29,6 +29,8 @@ export const GROUPS = {
 /** Existing baseline cases measured once on the current binary for same-host relative speed. */
 export const STD_VECTOR_REFS = {
   scan: "baseline/scan-note/std-vector/100000",
+  packNote: "baseline/pack-note/std-vector/100000",
+  copyOutNote: "baseline/copy-out-note/std-vector/100000",
   sort: "baseline/sort-note/std-vector/100000",
   pushBack: "baseline/push-back-note/std-vector/100000",
   makeShared: "baseline/construct-handle/std-make-shared/100000",
@@ -44,7 +46,7 @@ export interface CaseEntry {
   budget: BudgetTier;
 }
 
-/** Curated PR regression suite: 26 PyVec cases, with 4 std reference cases measured separately. */
+/** Curated PR regression suite: 32 PyVec cases, with 6 std reference cases measured separately. */
 export const PR_CASES: readonly CaseEntry[] = [
   {
     id: "scan/flat/100000",
@@ -79,6 +81,48 @@ export const PR_CASES: readonly CaseEntry[] = [
     group: "scan",
     label: "Scan (indirect, edited, then flattened)",
     detail: "100,000 Notes",
+    budget: "fast",
+  },
+  {
+    id: "scan/pack-flat/100000",
+    group: "scan",
+    label: "Pack scan (flat)",
+    detail: "100,000 Notes to packed events",
+    budget: "fast",
+  },
+  {
+    id: "scan/pack-paged/100000",
+    group: "scan",
+    label: "Pack scan (paged)",
+    detail: "100,000 Notes to packed events",
+    budget: "fast",
+  },
+  {
+    id: "scan/pack-indirect-edited/100000",
+    group: "scan",
+    label: "Pack scan (indirect, edited)",
+    detail: "100,000 Notes to packed events",
+    budget: "fast",
+  },
+  {
+    id: "scan/copy-out-flat/100000",
+    group: "scan",
+    label: "Copy out (flat)",
+    detail: "100,000 Notes to std::vector",
+    budget: "fast",
+  },
+  {
+    id: "scan/copy-out-paged/100000",
+    group: "scan",
+    label: "Copy out (paged)",
+    detail: "100,000 Notes to std::vector",
+    budget: "fast",
+  },
+  {
+    id: "scan/copy-out-indirect-edited/100000",
+    group: "scan",
+    label: "Copy out (indirect, edited)",
+    detail: "100,000 Notes to std::vector",
     budget: "fast",
   },
   {

@@ -211,6 +211,14 @@ struct Note {
 
 static_assert(std::is_trivially_destructible_v<Note> && sizeof(Note) <= 64);
 
+struct PackedNote {
+    std::uint32_t time;
+    std::uint32_t duration;
+    std::int8_t   pitch;
+    std::uint8_t  velocity;
+    std::uint8_t  pad[2];
+};
+
 struct Record {
     std::array<std::uint64_t, 12> words{};
     [[nodiscard]] std::uint64_t   key() const noexcept { return words[0]; }
@@ -220,6 +228,53 @@ static_assert(std::is_trivially_destructible_v<Record> && sizeof(Record) > 64);
 
 void check(bool condition, const char* message) {
     if (!condition) { throw std::runtime_error(message); }
+}
+
+void check_notes_equal(
+    const std::vector<Note>& expected, const std::vector<Note>& actual, const char* message
+) {
+    check(expected.size() == actual.size(), message);
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        check(
+            expected[i].time == actual[i].time && expected[i].duration == actual[i].duration
+                && expected[i].pitch == actual[i].pitch,
+            message
+        );
+    }
+}
+
+template<typename Seq>
+[[nodiscard]] std::vector<Note> copy_by_index(const Seq& seq) {
+    std::vector<Note> values(seq.size());
+    for (std::size_t i = 0; i < seq.size(); ++i) { values[i] = seq[i]; }
+    return values;
+}
+
+[[nodiscard]] PackedNote pack_note(const Note& elem) {
+    return PackedNote{
+        static_cast<std::uint32_t>(elem.time),
+        static_cast<std::uint32_t>(elem.duration),
+        static_cast<std::int8_t>(elem.pitch),
+        static_cast<std::uint8_t>(elem.pitch & 0x7f),
+        {0, 0},
+    };
+}
+
+void check_packed_equal(
+    const std::vector<PackedNote>& expected,
+    const std::vector<PackedNote>& actual,
+    const char*                    message
+) {
+    check(expected.size() == actual.size(), message);
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        check(
+            expected[i].time == actual[i].time && expected[i].duration == actual[i].duration
+                && expected[i].pitch == actual[i].pitch
+                && expected[i].velocity == actual[i].velocity
+                && expected[i].pad[0] == actual[i].pad[0] && expected[i].pad[1] == actual[i].pad[1],
+            message
+        );
+    }
 }
 
 [[nodiscard]] std::vector<Note> make_notes(std::size_t count, std::uint32_t seed = 1) {
@@ -370,6 +425,51 @@ void bench_scan(
     state.SetItemsProcessed(state.iterations() * static_cast<std::int64_t>(items));
 }
 
+template<typename BuildSeq>
+void bench_pack(
+    benchmark::State& state, std::size_t n, BuildSeq build_seq, std::size_t added_notes = 0
+) {
+    const auto  values = make_notes(n);
+    const auto  items  = n + added_notes;
+    MemoryScope mem(state, items);
+    const auto  seq = build_seq(values);
+    check(seq.size() == items, "pack precondition");
+    const auto              reference = copy_by_index(seq);
+    std::vector<PackedNote> expected(items);
+    std::vector<PackedNote> out(items);
+    for (std::size_t i = 0; i < items; ++i) { expected[i] = pack_note(reference[i]); }
+    std::size_t checked_index = 0;
+    for (const auto& elem : seq) { out[checked_index++] = pack_note(elem); }
+    check_packed_equal(expected, out, "pack equivalence");
+    mem.publish();
+    for (auto _ : state) {
+        std::size_t i = 0;
+        for (const auto& elem : seq) { out[i++] = pack_note(elem); }
+        benchmark::DoNotOptimize(out.data());
+        benchmark::ClobberMemory();
+    }
+    state.SetItemsProcessed(state.iterations() * static_cast<std::int64_t>(items));
+}
+
+template<typename BuildSeq>
+void bench_copy_out(
+    benchmark::State& state, std::size_t n, BuildSeq build_seq, std::size_t added_notes = 0
+) {
+    const auto  values = make_notes(n);
+    const auto  items  = n + added_notes;
+    MemoryScope mem(state, items);
+    const auto  seq = build_seq(values);
+    check(seq.size() == items, "copy-out precondition");
+    const auto copied = std::vector<Note>(seq.begin(), seq.end());
+    check_notes_equal(copy_by_index(seq), copied, "copy-out equivalence");
+    mem.publish();
+    for (auto _ : state) {
+        std::vector<Note> out(seq.begin(), seq.end());
+        benchmark::DoNotOptimize(out);
+    }
+    state.SetItemsProcessed(state.iterations() * static_cast<std::int64_t>(items));
+}
+
 template<typename MakeResult>
 void bench_construct(benchmark::State& state, std::size_t n, MakeResult make_result) {
     for (auto _ : state) {
@@ -416,7 +516,7 @@ void register_all_benchmarks() {
     const auto share_note    = [](const Note& v) { return std::make_shared<Note>(v); };
     const auto share_rec     = [](const Record& v) { return std::make_shared<Record>(v); };
 
-    // --- PR regression suite (26 PyVec cases) ---
+    // --- PR regression suite (32 PyVec cases) ---
     add("scan/flat/100000",
         [=](benchmark::State& s) { bench_scan(s, 100'000, make_flat<Note>, note_time); });
     add("scan/paged/100000",
@@ -438,6 +538,19 @@ void register_all_benchmarks() {
             note_time,
             edited_appends
         );
+    });
+    add("scan/pack-flat/100000",
+        [=](benchmark::State& s) { bench_pack(s, 100'000, make_flat<Note>); });
+    add("scan/pack-paged/100000",
+        [=](benchmark::State& s) { bench_pack(s, 100'000, make_paged<Note>); });
+    add("scan/pack-indirect-edited/100000",
+        [=](benchmark::State& s) { bench_pack(s, 100'000, make_indirect_edited, edited_appends); });
+    add("scan/copy-out-flat/100000",
+        [=](benchmark::State& s) { bench_copy_out(s, 100'000, make_flat<Note>); });
+    add("scan/copy-out-paged/100000",
+        [=](benchmark::State& s) { bench_copy_out(s, 100'000, make_paged<Note>); });
+    add("scan/copy-out-indirect-edited/100000", [=](benchmark::State& s) {
+        bench_copy_out(s, 100'000, make_indirect_edited, edited_appends);
     });
     add("scan/indirect-external/50000", [=](benchmark::State& s) {
         const auto         handles = make_handles(make_notes(50'000), pin_note);
@@ -644,6 +757,12 @@ void register_all_benchmarks() {
     // --- Local container baseline comparisons ---
     add("baseline/scan-note/std-vector/100000", [=](benchmark::State& s) {
         bench_scan(s, 100'000, [](const auto& v) { return std::vector<Note>(v); }, note_time);
+    });
+    add("baseline/pack-note/std-vector/100000", [=](benchmark::State& s) {
+        bench_pack(s, 100'000, [](const auto& v) { return std::vector<Note>(v); });
+    });
+    add("baseline/copy-out-note/std-vector/100000", [=](benchmark::State& s) {
+        bench_copy_out(s, 100'000, [](const auto& v) { return std::vector<Note>(v); });
     });
     add("baseline/scan-note/std-deque/100000", [=](benchmark::State& s) {
         bench_scan(

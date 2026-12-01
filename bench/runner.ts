@@ -105,6 +105,8 @@ async function executePairedRun(options: {
   });
   run.stdVectorNs = {
     scanNs: median(refBatch.samples[STD_VECTOR_REFS.scan]),
+    packNoteNs: median(refBatch.samples[STD_VECTOR_REFS.packNote]),
+    copyOutNoteNs: median(refBatch.samples[STD_VECTOR_REFS.copyOutNote]),
     sortNs: median(refBatch.samples[STD_VECTOR_REFS.sort]),
     pushBackNs: median(refBatch.samples[STD_VECTOR_REFS.pushBack]),
     makeSharedNs: median(refBatch.samples[STD_VECTOR_REFS.makeShared]),
