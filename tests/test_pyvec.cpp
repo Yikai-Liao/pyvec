@@ -803,3 +803,62 @@ TEST_CASE("flat extension reuses reserved storage for throwing copies") {
     REQUIRE(notes[2].value == 3);
     REQUIRE(notes[3].value == 1);
 }
+
+namespace {
+
+struct EagerDirect {
+    static inline int default_ctors = 0;
+
+    int value = 7;
+
+    EagerDirect() noexcept { ++default_ctors; }
+    explicit EagerDirect(int v) : value(v) {
+        if (v < 0) { throw std::runtime_error("negative value"); }
+    }
+};
+
+}   // namespace
+
+TEST_CASE("Direct-array pages eagerly default-construct slots and leave failed appends alone") {
+    static_assert(std::is_trivially_copyable_v<EagerDirect>);
+    static_assert(std::is_nothrow_default_constructible_v<EagerDirect>);
+    static_assert(pyvec::detail::PagedValues<EagerDirect>::is_direct_array);
+
+    constexpr auto page_size   = pyvec::detail::PagedValues<EagerDirect>::page_size;
+    EagerDirect::default_ctors = 0;
+
+    PyVec<EagerDirect> values;
+    values.emplace_back(10);
+    REQUIRE(EagerDirect::default_ctors == 0);
+
+    // Promoting to paged allocates one std::array<EagerDirect, page_size>.
+    auto pinned = values.at_shared(0);
+    REQUIRE(pinned->value == 10);
+    REQUIRE(EagerDirect::default_ctors == static_cast<int>(page_size));
+
+    // A throwing emplace_back leaves the trivially-copyable slot alone without calling T() again.
+    REQUIRE_THROWS_AS(values.emplace_back(-1), std::runtime_error);
+    REQUIRE(values.size() == 1);
+    REQUIRE(EagerDirect::default_ctors == static_cast<int>(page_size));
+
+    // Subsequent valid append still succeeds in the same slot.
+    values.emplace_back(20);
+    REQUIRE(values.size() == 2);
+    REQUIRE(values[0].value == 10);
+    REQUIRE(values[1].value == 20);
+    REQUIRE(EagerDirect::default_ctors == static_cast<int>(page_size));
+}
+
+TEST_CASE("copy_to copies reordered external shared handles into a non-overlapping destination") {
+    auto owner = std::make_shared<std::array<int, 2>>(std::array<int, 2>{1, 2});
+    auto h0    = std::shared_ptr<int>(owner, &(*owner)[0]);
+    auto h1    = std::shared_ptr<int>(owner, &(*owner)[1]);
+
+    PyVec<int> values;
+    values.push_back_shared(h1);
+    values.push_back_shared(h0);
+
+    std::array<int, 2> dst{0, 0};
+    values.copy_to(dst);
+    REQUIRE(dst == std::array<int, 2>{2, 1});
+}

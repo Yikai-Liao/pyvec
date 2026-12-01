@@ -157,7 +157,10 @@ public:
     static constexpr std::size_t page_size
         = sizeof(T) <= 64 ? std::bit_floor(std::min<std::size_t>(256, 4096 / sizeof(T))) : 256;
     static constexpr bool is_inline = std::is_trivially_destructible_v<T> && sizeof(T) <= 64;
-    // Uses std::array<T, page_size> for contiguous T spans and memcpy/memmove bulk copies.
+    // Stores pages as std::array<T, page_size>, enabling contiguous T spans and
+    // memcpy/memmove bulk copies. Each newly allocated page eagerly
+    // default-constructs all page_size slots, so T() must have no observable
+    // side effects.
     static constexpr bool is_direct_array = is_inline && std::is_nothrow_default_constructible_v<T>
                                             && std::is_trivially_copyable_v<T>;
 
@@ -308,16 +311,7 @@ public:
         auto& entry = (*pages_[page])[size_ & (page_size - 1)];
         if constexpr (is_direct_array) {
             auto* place = std::addressof(entry);
-            if constexpr (std::is_nothrow_constructible_v<T, Args...>) {
-                std::construct_at(place, std::forward<Args>(args)...);
-            } else {
-                try {
-                    std::construct_at(place, std::forward<Args>(args)...);
-                } catch (...) {
-                    std::construct_at(place);
-                    throw;
-                }
-            }
+            std::construct_at(place, std::forward<Args>(args)...);
             ++size_;
             return *place;
         } else if constexpr (is_inline) {
@@ -1304,6 +1298,8 @@ public:
     [[nodiscard]] bool empty() const noexcept { return size() == 0; }
 
     /// Copies all elements in logical order into `dst`.
+    /// Precondition: `dst` must not overlap storage owned or referenced by
+    /// `*this` (including external shared handles).
     ///
     /// @throws std::invalid_argument if `dst.size() != size()`.
     void copy_to(std::span<T> dst) const
