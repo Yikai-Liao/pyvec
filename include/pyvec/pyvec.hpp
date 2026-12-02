@@ -157,6 +157,12 @@ public:
     static constexpr std::size_t page_size
         = sizeof(T) <= 64 ? std::bit_floor(std::min<std::size_t>(256, 4096 / sizeof(T))) : 256;
     static constexpr bool is_inline = std::is_trivially_destructible_v<T> && sizeof(T) <= 64;
+    // Stores pages as std::array<T, page_size>, enabling contiguous T spans and
+    // memcpy/memmove bulk copies. Each newly allocated page eagerly
+    // default-constructs all page_size slots, so T() must have no observable
+    // side effects.
+    static constexpr bool is_direct_array = is_inline && std::is_nothrow_default_constructible_v<T>
+                                            && std::is_trivially_copyable_v<T>;
 
 private:
     // Tracks whether T has been constructed so make_shared_for_overwrite can
@@ -176,12 +182,45 @@ private:
     struct InlineSlot {
         alignas(T) std::byte bytes[sizeof(T)];
     };
-    using Slot = std::conditional_t<is_inline, InlineSlot, std::shared_ptr<Cell>>;
+    using Slot = std::conditional_t<
+        is_direct_array,
+        T,
+        std::conditional_t<is_inline, InlineSlot, std::shared_ptr<Cell>>>;
     using Page = std::array<Slot, page_size>;
 
     std::vector<std::shared_ptr<Page>> pages_;
     std::size_t                        size_   = 0;
     bool                               sealed_ = false;
+
+    template<typename F>
+    void for_each_page(F&& f) const {
+        auto remaining = size_;
+        for (const auto& page : pages_) {
+            if (remaining == 0) { break; }
+            const auto chunk = std::min(page_size, remaining);
+            f(*page, chunk);
+            remaining -= chunk;
+        }
+    }
+
+    template<typename Self, typename F>
+    static void for_each_impl(Self& self, F& f) {
+        using Element = std::conditional_t<std::is_const_v<Self>, const T, T>;
+        self.for_each_page([&](Page& page, std::size_t chunk) {
+            if constexpr (is_direct_array) {
+                for (Element& value : std::span(page.data(), chunk)) { f(value); }
+            } else {
+                for (std::size_t j = 0; j < chunk; ++j) {
+                    auto& entry = page[j];
+                    if constexpr (is_inline) {
+                        f(*std::launder(reinterpret_cast<Element*>(entry.bytes)));
+                    } else {
+                        f(static_cast<Element&>(*entry->value()));
+                    }
+                }
+            }
+        });
+    }
 
     [[nodiscard]] Slot& slot(std::size_t i) noexcept {
         return (*pages_[i / page_size])[i & (page_size - 1)];
@@ -192,7 +231,9 @@ private:
     }
 
     [[nodiscard]] T* address(std::size_t i) noexcept {
-        if constexpr (is_inline) {
+        if constexpr (is_direct_array) {
+            return std::addressof(slot(i));
+        } else if constexpr (is_inline) {
             return reinterpret_cast<T*>(slot(i).bytes);
         } else {
             return slot(i)->address();
@@ -202,6 +243,46 @@ private:
 public:
     [[nodiscard]] std::size_t size() const noexcept { return size_; }
     [[nodiscard]] bool        can_append() const noexcept { return !sealed_; }
+
+    template<typename F>
+    void for_each(F& f) const {
+        for_each_impl(*this, f);
+    }
+
+    template<typename F>
+    void for_each(F& f) {
+        for_each_impl(*this, f);
+    }
+
+    template<typename F>
+    void for_each_segment(F&& f) const
+        requires is_direct_array
+    {
+        for_each_page([&](const Page& page, std::size_t chunk) {
+            f(std::span<const T>(page.data(), chunk));
+        });
+    }
+
+    void copy_to(std::span<T> dst) const {
+        std::size_t out = 0;
+        if constexpr (is_direct_array) {
+            for_each_segment([&](std::span<const T> run) {
+                std::memmove(static_cast<void*>(dst.data() + out), run.data(), run.size_bytes());
+                out += run.size();
+            });
+        } else {
+            auto assign = [&](const T& value) { dst[out++] = value; };
+            for_each(assign);
+        }
+    }
+
+    void append_to(std::vector<T>& out) const
+        requires is_direct_array
+    {
+        for_each_segment([&](std::span<const T> run) {
+            out.insert(out.end(), run.data(), run.data() + run.size());
+        });
+    }
 
     template<typename Check>
     [[nodiscard]] bool all_owners(Check& check) const {
@@ -228,7 +309,12 @@ public:
             pages_.push_back(std::make_shared_for_overwrite<Page>());
         }
         auto& entry = (*pages_[page])[size_ & (page_size - 1)];
-        if constexpr (is_inline) {
+        if constexpr (is_direct_array) {
+            auto* place = std::addressof(entry);
+            std::construct_at(place, std::forward<Args>(args)...);
+            ++size_;
+            return *place;
+        } else if constexpr (is_inline) {
             auto* object
                 = std::construct_at(reinterpret_cast<T*>(entry.bytes), std::forward<Args>(args)...);
             ++size_;
@@ -252,9 +338,12 @@ public:
         for (std::size_t base = 0; base < n; base += page_size) {
             const auto chunk = std::min(page_size, n - base);
             auto       page  = std::make_shared_for_overwrite<Page>();
-            if constexpr (is_inline && std::is_trivially_copyable_v<T>) {
-                static_assert(sizeof(InlineSlot) == sizeof(T));
-                std::memcpy(page->data(), values.data() + base, chunk * sizeof(T));
+            if constexpr (is_direct_array) {
+                if constexpr (std::is_copy_constructible_v<T>) {
+                    std::memcpy(
+                        static_cast<void*>(page->data()), values.data() + base, chunk * sizeof(T)
+                    );
+                }
             } else {
                 for (std::size_t j = 0; j < chunk; ++j) {
                     if constexpr (!is_inline) {
@@ -311,10 +400,19 @@ public:
         return result;
     }
 
-    [[nodiscard]] T&       value(std::size_t i) noexcept { return *std::launder(address(i)); }
+    [[nodiscard]] T& value(std::size_t i) noexcept {
+        if constexpr (is_direct_array) {
+            return slot(i);
+        } else {
+            return *std::launder(address(i));
+        }
+    }
+
     [[nodiscard]] const T& value(std::size_t i) const noexcept {
         const auto& entry = slot(i);
-        if constexpr (is_inline) {
+        if constexpr (is_direct_array) {
+            return entry;
+        } else if constexpr (is_inline) {
             return *std::launder(reinterpret_cast<const T*>(entry.bytes));
         } else {
             return *entry->value();
@@ -331,9 +429,7 @@ public:
 
     [[nodiscard]] Handle handle(std::size_t i) noexcept {
         if constexpr (is_inline) {
-            auto& page  = pages_[i / page_size];
-            auto* value = std::launder(reinterpret_cast<T*>((*page)[i & (page_size - 1)].bytes));
-            return Handle(page, value);
+            return Handle(pages_[i / page_size], std::addressof(value(i)));
         } else {
             auto& cell = slot(i);
             return Handle(cell, cell->value());
@@ -387,6 +483,19 @@ private:
     [[nodiscard]] static bool external(Id id) noexcept { return (id & 1U) != 0; }
     [[nodiscard]] static auto index(Id id) noexcept { return id >> 1; }
 
+    [[nodiscard]] static std::size_t page_run(const Id* ids, Id id, std::size_t limit) noexcept {
+        if (limit == 1 || ids[1] != id + 2) { return 1; }
+        if (limit >= 16) {
+            Id   diff     = 0;
+            auto expected = id + 4;
+            for (std::size_t k = 2; k < limit; ++k, expected += 2) { diff |= ids[k] ^ expected; }
+            if (diff == 0) { return limit; }
+        }
+        std::size_t run = 2;
+        while (run < limit && ids[run] == id + 2 * run) { ++run; }
+        return run;
+    }
+
 public:
     void init_page_counts(std::size_t count, bool zero = false) {
         if (count == 0) { return; }
@@ -416,6 +525,46 @@ public:
     [[nodiscard]] const std::vector<Id>&    order() const noexcept { return order_; }
     [[nodiscard]] Pages&                    pages() noexcept { return pages_; }
     [[nodiscard]] std::vector<std::size_t>& page_counts() noexcept { return page_counts_; }
+
+    template<typename F>
+    void for_each_segment(F&& f) const
+        requires Pages::is_direct_array
+    {
+        const auto n = order_.size();
+        for (std::size_t i = 0; i < n;) {
+            const auto id = order_[i];
+            if (external(id)) {
+                f(std::span<const T>(std::addressof(value(id)), 1));
+                ++i;
+                continue;
+            }
+            const auto idx   = index(id);
+            const auto limit = std::min(Pages::page_size - idx % Pages::page_size, n - i);
+            const auto run   = page_run(order_.data() + i, id, limit);
+            f(std::span<const T>(std::addressof(pages_.value(idx)), run));
+            i += run;
+        }
+    }
+
+    void copy_to(std::span<T> dst) const {
+        std::size_t i = 0;
+        if constexpr (Pages::is_direct_array) {
+            for_each_segment([&](std::span<const T> run) {
+                std::memmove(static_cast<void*>(dst.data() + i), run.data(), run.size_bytes());
+                i += run.size();
+            });
+        } else {
+            for (const auto id : order_) { dst[i++] = value(id); }
+        }
+    }
+
+    void append_to(std::vector<T>& out) const
+        requires Pages::is_direct_array
+    {
+        for_each_segment([&](std::span<const T> run) {
+            out.insert(out.end(), run.data(), run.data() + run.size());
+        });
+    }
 
     template<typename Check>
     [[nodiscard]] bool all_owners(Check& check) const {
@@ -625,6 +774,18 @@ private:
     [[nodiscard]] const Pages* direct() const noexcept { return std::get_if<Pages>(&storage_); }
     [[nodiscard]] Order&       indirect() noexcept { return *std::get_if<Order>(&storage_); }
     [[nodiscard]] const Order& indirect() const noexcept { return *std::get_if<Order>(&storage_); }
+
+    template<typename Self, typename F>
+    static void for_each_impl(Self& self, F& f) {
+        if (auto* values = self.flat()) {
+            for (auto& value : *values) { f(value); }
+        } else if (auto* pages = self.direct()) {
+            pages->for_each(f);
+        } else {
+            auto& order = self.indirect();
+            for (const auto id : order.order()) { f(order.value(id)); }
+        }
+    }
 
     // Two-phase storage promotion guard. Stages all allocations and potentially
     // throwing copies in unpublished storage so one or two sequences can
@@ -1135,6 +1296,88 @@ public:
 
     /// Returns `true` if the sequence contains no elements.
     [[nodiscard]] bool empty() const noexcept { return size() == 0; }
+
+    /// Copies all elements in logical order into `dst`.
+    /// Precondition: `dst` must not overlap storage owned or referenced by
+    /// `*this` (including external shared handles).
+    ///
+    /// @throws std::invalid_argument if `dst.size() != size()`.
+    void copy_to(std::span<T> dst) const
+        requires(std::copy_constructible<T> && std::is_copy_assignable_v<T>)
+    {
+        const auto count = size();
+        if (dst.size() != count) {
+            throw std::invalid_argument("PyVec::copy_to destination size mismatch");
+        }
+        if (count == 0) { return; }
+
+        if (const auto* values = flat()) {
+            std::copy_n(values->data(), values->size(), dst.data());
+        } else if (const auto* pages = direct()) {
+            pages->copy_to(dst);
+        } else {
+            indirect().copy_to(dst);
+        }
+    }
+
+    /// Returns a contiguous `std::vector<T>` containing independent copies of
+    /// all elements in order.
+    [[nodiscard]] std::vector<T> to_vector() const
+        requires std::is_copy_constructible_v<T>
+    {
+        if (const auto* values = flat()) { return std::vector<T>(*values); }
+        const auto count = size();
+        if (count == 0) { return {}; }
+
+        std::vector<T> out;
+        out.reserve(count);
+        if constexpr (Pages::is_direct_array && std::copyable<T>) {
+            if (const auto* pages = direct()) {
+                pages->append_to(out);
+            } else {
+                indirect().append_to(out);
+            }
+        } else {
+            for_each([&](const T& value) { out.push_back(value); });
+        }
+        return out;
+    }
+
+    /// Invokes `f(const T&)` for each element in order, dispatching on storage
+    /// mode once. `f` must not structurally mutate this sequence.
+    template<class F>
+    void for_each(F&& f) const {
+        for_each_impl(*this, f);
+    }
+
+    /// Invokes `f(T&)` for each element in order, dispatching on storage mode
+    /// once. `f` may mutate elements in place (visible through aliases), but
+    /// must not structurally mutate or promote this sequence.
+    template<class F>
+    void for_each(F&& f) {
+        for_each_impl(*this, f);
+    }
+
+    /// Invokes `f` with non-empty, genuine contiguous `std::span<const T>`
+    /// segments covering all elements in order.
+    ///
+    /// Requires `Pages::is_direct_array` (small, trivially copyable,
+    /// nothrow-default-constructible `T`). Yields one span while flat, one per
+    /// page in paged storage, and maximal within-page runs (or single-element
+    /// spans for external handles) in indirect storage. `f` must not
+    /// structurally mutate this sequence.
+    template<class F>
+    void for_each_segment(F&& f) const
+        requires Pages::is_direct_array
+    {
+        if (const auto* values = flat()) {
+            if (!values->empty()) { f(std::span<const T>(*values)); }
+        } else if (const auto* pages = direct()) {
+            pages->for_each_segment(f);
+        } else {
+            indirect().for_each_segment(f);
+        }
+    }
 
     /// Reserves slot or page capacity for at least `capacity` elements in the
     /// current storage mode.
