@@ -58,10 +58,12 @@ test("parseCpuList accepts single CPUs and ranges while rejecting inverted or ma
 
 test("catalog presets resolve expected PR and baseline cases", () => {
   const prCases = resolvePrCases({ preset: "pr" });
-  assert.equal(PR_CASES.length, 26);
+  assert.equal(PR_CASES.length, 32);
   assert.equal(prCases.length, PR_CASES.length);
   assert.ok(prCases.includes("scan/indirect-edited/100000"));
   assert.ok(prCases.includes("scan/indirect-edited-flattened/100000"));
+  assert.ok(prCases.includes("scan/pack-flat/100000"));
+  assert.ok(prCases.includes("scan/copy-out-flat/100000"));
   assert.ok(prCases.includes("flatten/indirect-edited/100000"));
   assert.ok(prCases.includes("reorder/sort-flat-note/100000"));
   assert.ok(prCases.includes("reorder/sort-indirect-edited/100000"));

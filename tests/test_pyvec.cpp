@@ -16,6 +16,7 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
 
 using pyvec::PyVec;
 
@@ -31,7 +32,117 @@ struct ThrowOnCopy {
     }
 };
 
+template<typename T>
+void check_bulk_access(PyVec<T>& values, const std::vector<T>& expected) {
+    const auto& view = std::as_const(values);
+    auto        out  = expected;
+    std::ranges::fill(out, T{});
+    view.copy_to(out);
+    REQUIRE(out == expected);
+    REQUIRE(view.to_vector() == expected);
+
+    std::size_t i = 0;
+    view.for_each([&](auto& value) {
+        static_assert(std::is_same_v<decltype(value), const T&>);
+        REQUIRE(i < expected.size());
+        REQUIRE(value == expected[i]);
+        REQUIRE(std::addressof(value) == std::addressof(view[i++]));
+    });
+    REQUIRE(i == expected.size());
+
+    i = 0;
+    values.for_each([&](auto& value) {
+        static_assert(std::is_same_v<decltype(value), T&>);
+        REQUIRE(i < expected.size());
+        REQUIRE(std::addressof(value) == std::addressof(values[i++]));
+    });
+    REQUIRE(i == expected.size());
+}
+
 }   // namespace
+
+TEST_CASE("bulk access handles empty and flat storage") {
+    PyVec<int> empty;
+    check_bulk_access(empty, {});
+    std::array<int, 1> extra{};
+    REQUIRE_THROWS_WITH(empty.copy_to(extra), "PyVec::copy_to destination size mismatch");
+
+    PyVec<int> values{1, 2, 3};
+    check_bulk_access(values, {1, 2, 3});
+    REQUIRE_THROWS_AS(values.copy_to({}), std::invalid_argument);
+    values.for_each([](int& value) { value *= 2; });
+    REQUIRE(values.to_vector() == std::vector<int>{2, 4, 6});
+    REQUIRE(values.is_flat());
+}
+
+TEST_CASE("bulk access visits inline pages and their partial tail") {
+    constexpr auto   page_size = pyvec::detail::PagedValues<int>::page_size;
+    std::vector<int> expected(page_size * 2 + 3);
+    for (std::size_t i = 0; i < expected.size(); ++i) { expected[i] = static_cast<int>(i + 1); }
+    PyVec<int> values{std::vector<int>(expected)};
+    const auto handle = values.at_shared(page_size);
+    REQUIRE_FALSE(values.is_flat());
+
+    check_bulk_access(values, expected);
+    values.for_each([](int& value) { ++value; });
+    REQUIRE(*handle == expected[page_size] + 1);
+    REQUIRE(values.back() == expected.back() + 1);
+
+    values.clear();
+    check_bulk_access(values, {});
+}
+
+TEST_CASE("bulk access copies non-inline values in paged and indirect order") {
+    constexpr auto           page_size = pyvec::detail::PagedValues<std::string>::page_size;
+    std::vector<std::string> expected(page_size + 3);
+    for (std::size_t i = 0; i < expected.size(); ++i) { expected[i] = std::to_string(i); }
+    PyVec<std::string> values{std::vector<std::string>(expected)};
+    const auto         handle = values.at_shared(page_size);
+    REQUIRE_FALSE(values.is_flat());
+
+    check_bulk_access(values, expected);
+    values.erase(1);
+    expected.erase(expected.begin() + 1);
+    const auto external = std::make_shared<std::string>("external");
+    values.extend_shared(std::array{external});
+    expected.push_back(*external);
+    check_bulk_access(values, expected);
+
+    values.for_each([](std::string& value) { value += '!'; });
+    REQUIRE(*handle == std::to_string(page_size) + '!');
+    REQUIRE(*external == "external!");
+}
+
+TEST_CASE("bulk access follows edited inline order and preserves shared references") {
+    constexpr auto   page_size = pyvec::detail::PagedValues<int>::page_size;
+    std::vector<int> expected(page_size * 3 + 5);
+    for (std::size_t i = 0; i < expected.size(); ++i) { expected[i] = static_cast<int>(i + 1); }
+    PyVec<int> values{std::vector<int>(expected)};
+    const auto handle = values.at_shared(page_size + 3);
+
+    values.erase_slice({0, page_size, 1});
+    expected.erase(expected.begin(), expected.begin() + page_size);
+    values.erase(1);
+    expected.erase(expected.begin() + 1);
+    values.insert(3, -2);
+    expected.insert(expected.begin() + 3, -2);
+    const auto replacement = std::make_shared<int>(10'000);
+    values.replace_slice_shared({6, 1, 1}, std::array{replacement});
+    expected[6] = *replacement;
+    values.extend_shared(std::array{std::make_shared<int>(-3), replacement});
+    expected.insert(expected.end(), {-3, *replacement});
+
+    check_bulk_access(values, expected);
+    values.sort();
+    std::ranges::sort(expected);
+    check_bulk_access(values, expected);
+    values.for_each([](int& value) { ++value; });
+    REQUIRE(*handle == static_cast<int>(page_size + 5));
+    REQUIRE(*replacement == 10'002);
+
+    values.clear();
+    check_bulk_access(values, {});
+}
 
 TEST_CASE("vector transfer, initializer_list, flat_span, extract_flat, and deep copies") {
     std::vector<int> input{1, 2, 3};
@@ -691,4 +802,63 @@ TEST_CASE("flat extension reuses reserved storage for throwing copies") {
     REQUIRE(notes[1].value == 2);
     REQUIRE(notes[2].value == 3);
     REQUIRE(notes[3].value == 1);
+}
+
+namespace {
+
+struct EagerDirect {
+    static inline int default_ctors = 0;
+
+    int value = 7;
+
+    EagerDirect() noexcept { ++default_ctors; }
+    explicit EagerDirect(int v) : value(v) {
+        if (v < 0) { throw std::runtime_error("negative value"); }
+    }
+};
+
+}   // namespace
+
+TEST_CASE("Direct-array pages eagerly default-construct slots and leave failed appends alone") {
+    static_assert(std::is_trivially_copyable_v<EagerDirect>);
+    static_assert(std::is_nothrow_default_constructible_v<EagerDirect>);
+    static_assert(pyvec::detail::PagedValues<EagerDirect>::is_direct_array);
+
+    constexpr auto page_size   = pyvec::detail::PagedValues<EagerDirect>::page_size;
+    EagerDirect::default_ctors = 0;
+
+    PyVec<EagerDirect> values;
+    values.emplace_back(10);
+    REQUIRE(EagerDirect::default_ctors == 0);
+
+    // Promoting to paged allocates one std::array<EagerDirect, page_size>.
+    auto pinned = values.at_shared(0);
+    REQUIRE(pinned->value == 10);
+    REQUIRE(EagerDirect::default_ctors == static_cast<int>(page_size));
+
+    // A throwing emplace_back leaves the trivially-copyable slot alone without calling T() again.
+    REQUIRE_THROWS_AS(values.emplace_back(-1), std::runtime_error);
+    REQUIRE(values.size() == 1);
+    REQUIRE(EagerDirect::default_ctors == static_cast<int>(page_size));
+
+    // Subsequent valid append still succeeds in the same slot.
+    values.emplace_back(20);
+    REQUIRE(values.size() == 2);
+    REQUIRE(values[0].value == 10);
+    REQUIRE(values[1].value == 20);
+    REQUIRE(EagerDirect::default_ctors == static_cast<int>(page_size));
+}
+
+TEST_CASE("copy_to copies reordered external shared handles into a non-overlapping destination") {
+    auto owner = std::make_shared<std::array<int, 2>>(std::array<int, 2>{1, 2});
+    auto h0    = std::shared_ptr<int>(owner, &(*owner)[0]);
+    auto h1    = std::shared_ptr<int>(owner, &(*owner)[1]);
+
+    PyVec<int> values;
+    values.push_back_shared(h1);
+    values.push_back_shared(h0);
+
+    std::array<int, 2> dst{0, 0};
+    values.copy_to(dst);
+    REQUIRE(dst == std::array<int, 2>{2, 1});
 }

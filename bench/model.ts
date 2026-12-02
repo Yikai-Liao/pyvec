@@ -96,6 +96,8 @@ export interface HostInfo {
 
 export interface StdVectorRefs {
   scanNs?: number;
+  packNoteNs?: number;
+  copyOutNoteNs?: number;
   sortNs?: number;
   pushBackNs?: number;
   makeSharedNs?: number;
@@ -270,6 +272,12 @@ const STD_REFERENCE_ROWS = [
   ["scan", "indirect", "scan/indirect-shuffled/100000", "scanNs"],
   ["scan", "indirect, edited", "scan/indirect-edited/100000", "scanNs"],
   ["scan", "indirect, edited, then flattened", "scan/indirect-edited-flattened/100000", "scanNs"],
+  ["pack", "flat", "scan/pack-flat/100000", "packNoteNs"],
+  ["pack", "paged", "scan/pack-paged/100000", "packNoteNs"],
+  ["pack", "indirect, edited", "scan/pack-indirect-edited/100000", "packNoteNs"],
+  ["copy_out", "flat", "scan/copy-out-flat/100000", "copyOutNoteNs"],
+  ["copy_out", "paged", "scan/copy-out-paged/100000", "copyOutNoteNs"],
+  ["copy_out", "indirect, edited", "scan/copy-out-indirect-edited/100000", "copyOutNoteNs"],
   ["push_back", "flat", "alloc/push-back-flat/100000", "pushBackNs"],
   ["push_back", "paged", "alloc/push-back-paged/100000", "pushBackNs"],
   ["sort", "flat", "reorder/sort-flat-note/100000", "sortNs"],
